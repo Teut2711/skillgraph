@@ -24,7 +24,7 @@ CST/AST (per file, real parser)  ->  skill tree (merged, stable IDs)  ->  graph 
 
 ## Agent router (no install, no dependencies)
 
-![One lit path through a graph to one answer](assets/hero.png)
+![skillgraph](assets/router.svg)
 
 **Your coding agent reads the right page before it acts, and stops repeating the same mistake.** A second, standalone
 part of this repo: on every prompt it names the skill, section and past mistake worth reading. Python 3.12+ standard
