@@ -1,0 +1,9 @@
+graph.json
+*.tmp
+log.jsonl
+TOOL_IDEAS.md
+__pycache__/
+study.jsonl
+summaries.json
+fixes.json
+REVIEW.md

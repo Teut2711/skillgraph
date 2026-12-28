@@ -22,6 +22,67 @@ CST/AST (per file, real parser)  ->  skill tree (merged, stable IDs)  ->  graph 
                      skill.yaml declares what to extract; the builder stays generic
 ```
 
+## Agent router (no install, no dependencies)
+
+![One lit path through a graph to one answer](assets/hero.png)
+
+**Your coding agent reads the right page before it acts, and stops repeating the same mistake.** A second, standalone
+part of this repo: on every prompt it names the skill, section and past mistake worth reading. Python 3.12+ standard
+library only. From your repo root:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Teut2711/skillgraph/master/router/install.sh | bash
+```
+
+It then reads the `.claude` folder, the Claude Code sessions and the scripts of the repo it was run in, and reports
+what it found. Nothing to configure. This copies the engine and adds two hooks to `.claude/settings.json` (Claude Code): `UserPromptSubmit` for the
+brief and `SessionEnd` for the review. Both read that repo's Claude Code transcripts and memory on your machine;
+what they learn stays there, gitignored. opencode gets a
+`skillgraph_brief` tool. Run it again to update; your own rows, mistakes and settings are kept.
+
+```mermaid
+flowchart LR
+    P([your prompt]) --> R[[router: BM25 + what worked before]]
+    S[(skills, docs, mistakes)] --> R
+    R --> B[/what to read/] --> A([agent acts])
+    A -->|learn, reward| S
+    A -->|retyped chores| T[tool-smith: propose a CLI] --> S
+```
+
+| Command (`python .claude/skills/skillgraph/scripts/sg.py ...`) | Does |
+|---|---|
+| `brief "<the ask>"` | what to read for this task |
+| `learn "<what went wrong>" "<rule>"` | records a mistake; later briefs show it |
+| `reward "<task words>" <skill> 1` | that route worked (`-1`: detour); counts half as much after two months |
+| `review --all` | finds wrong turns in past sessions: rewards the skill actually used, learns command fixes, lists your pushback (also runs at session end) |
+| `tools` | studies local agent transcripts: scripts that want a CLI, failing and retyped commands, trend |
+| `new <name> "<what>" "<asked as>"` | scaffolds a project tool |
+| `doctor`, `eval` | routing health and accuracy on your own prompts |
+
+On first run it maps the repo (folders, languages, CLIs, READMEs) into `skill-doctor/REPO.md`, and each session end
+rewrites it with what was learned. That file and the logs are gitignored.
+
+Companion skills: `skill-architect` (bloat), `skill-doctor` (wrong or stale text), `tool-smith` (CLI tools).
+A cheap model can do the reading: [opencode](https://opencode.ai) summarizes each skill once, and the brief injects
+that two-line gist. Off until `config.yaml` turns it on . Only the skills you list are ever sent.
+
+```yaml
+opencode:
+  enabled: true
+  model: provider/model
+  summarize: ["docs-*"]
+```
+
+`sg.py summarize` refreshes changed skills; `sg.py ask "<question>"` asks general questions.
+
+Words your team uses go in `.claude/skills/skillgraph/curated.json`; where to look goes in `config.yaml`.
+Measured on the repo it was built in (22 test prompts with a known answer, a small sample): first pick right 17, in
+top three 19; 5 of 6 unrelated prompts left alone. Scoring rules were tuned after looking at misses, so read it
+as optimistic. Everything runs locally unless you enable opencode. A `config.yaml` needs PyYAML.
+
+To remove it: delete `.claude/skills/{skillgraph,skill-architect,skill-doctor,tool-smith}`, `.opencode/plugins/skillgraph`
+and the two `sg.py` entries in `.claude/settings.json`.
+
 ## Install
 
 ```bash

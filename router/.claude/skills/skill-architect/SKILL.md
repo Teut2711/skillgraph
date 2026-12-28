@@ -1,0 +1,18 @@
+---
+name: skill-architect
+description: "Find which skills cost the most context and slim them: size report, repeated paragraphs, and shifting a long section into its own file. Use when a SKILL.md feels huge or tokens are wasted on skills."
+---
+
+# skill-architect
+
+`python` means the repo's venv interpreter if it has one (here `.venv/Scripts/python.exe`).
+
+`A="python .claude/skills/skill-architect/scripts/architect_skills.py"`
+
+- `$A report`: sizes, long descriptions, biggest sections.
+- `$A dupes`: paragraphs that appear in two or more places.
+- `$A split <skill> --heading "Title"`: preview only; add `--apply` to shift that section under `reference/`, linked from where it was.
+
+Rules: one skill, one job. Past about 15k characters, keep the workflow in SKILL.md and move reference material out.
+Deduplicate only inside one concern. Do not split what works. Show the user the section and destination before
+`--apply`. Then `sg.py build` and `sg.py eval`. Wrong or stale text belongs to `skill-doctor`.

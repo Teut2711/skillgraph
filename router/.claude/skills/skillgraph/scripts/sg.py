@@ -1,0 +1,832 @@
+"""Skill graph: find the one skill/section a task needs, learn from outcomes, propose tools.
+
+    sg.py brief "<user's words>"                 ranked skills + sections + docs + past problems
+    sg.py reward "<task words>" <skill> 1|-1     that route worked / was a detour (feeds the router)
+    sg.py tools [--write]                        repeated commands and recurring problems -> tool candidates
+    sg.py review [--all]                         wrong turns in past sessions: rewards, command fixes, pushback
+    sg.py summarize                              opencode writes the gist the brief injects, per changed skill
+    sg.py ask "<question>" [--file f]            general information from opencode (model in config.yaml)
+    sg.py doctor                                 skills that cannot route, dead paths, ambiguous rows
+    sg.py eval                                   router accuracy on curated test prompts
+    sg.py learn "<what went wrong>" "<rule>"     recorded mistake, shown by later briefs
+    sg.py new <name> "<what>" "<asked as>"       scaffold a project tool (skill + script + routing row)
+    sg.py hook                                   the brief, for Claude Code's UserPromptSubmit hook
+    sg.py install <repo>                         put the engine and its hook into another repo
+    sg.py build                                  rebuild graph.json (brief does it when stale)
+
+Everything is derived from disk. Curated routing rows live in curated.json.
+"""
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+from collections import Counter
+from datetime import date
+from pathlib import Path
+
+from router import Router, words
+
+HERE = Path(__file__).resolve().parent
+DATA = HERE.parent
+# The skill lives at <repo>/<agent dir>/skills/skillgraph/scripts; everything project-specific is in config.yaml.
+ROOT = HERE.parents[3]
+GRAPH = DATA / "graph.json"
+CONFIG = DATA / "config.yaml"
+CURATED = DATA / "curated.json"
+LOG = DATA / "log.jsonl"
+STUDY = DATA / "study.jsonl"
+FIXES = DATA / "fixes.json"
+REVIEW = DATA / "REVIEW.md"
+DOCTOR = DATA.parent / "skill-doctor" / "REPO.md"
+SUMMARIES = DATA / "summaries.json"
+BATCH = DATA / "summarize.tmp"
+MISTAKES = DATA / "mistakes.md"
+IDEAS = DATA / "TOOL_IDEAS.md"
+DEFAULTS = {"skill_roots": [".claude/skills", ".agents/skills", "~/.claude/skills"],
+            "doc_dirs": [".claude/agents", ".claude/commands", ".claude/codemaps", ".claude/flows", ".claude/incidents", "docs"],
+            "problem_tables": [], "lesson_files": [], "opencode": {"enabled": False, "model": "", "summarize": []}}
+
+
+def settings() -> dict:
+    """config.yaml over the defaults. PyYAML is needed only by a repo that has the file."""
+    if not CONFIG.is_file():
+        return DEFAULTS
+    try:
+        import yaml
+    except ImportError:
+        raise SystemExit(f"{CONFIG.name} needs PyYAML: {sys.executable} -m pip install pyyaml") from None
+    return DEFAULTS | (yaml.safe_load(CONFIG.read_text(encoding="utf-8")) or {})
+
+
+SETTINGS = settings()
+
+
+def located(name: str) -> Path:
+    path = Path(name).expanduser()
+    return path if path.is_absolute() else ROOT / path
+
+
+SKILL_ROOTS = [located(p) for p in SETTINGS["skill_roots"]]
+DOC_DIRS = [located(p) for p in SETTINGS["doc_dirs"]]
+TRANSCRIPTS = Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(ROOT))
+HEADING = re.compile(r"^(#{2,3})\s+(.*?)\s*$")
+FRONT = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n", re.S)
+
+
+def read(path: Path) -> str:
+    return path.read_text(encoding="utf-8-sig", errors="replace")
+
+
+def rel(path: Path) -> str:
+    if path.is_relative_to(ROOT):
+        return path.relative_to(ROOT).as_posix()
+    return f"~/{path.relative_to(Path.home()).as_posix()}" if path.is_relative_to(Path.home()) else path.as_posix()
+
+
+def description(text: str) -> str:
+    front = FRONT.match(text)
+    if not front:
+        return ""
+    found = re.search(r"^description:[ \t]*(.*(?:\n[ \t]+.*)*)", front.group(1), re.M)
+    return " ".join(found.group(1).split()).lstrip(">|- ").strip("\"'") if found else ""
+
+
+def headings(text: str) -> list[dict]:
+    out, fenced = [], False
+    for number, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        found = None if fenced else HEADING.match(line)
+        if found:
+            out.append({"heading": found.group(2), "line": number})
+    return out
+
+
+def skill_dirs() -> dict[str, Path]:
+    found: dict[str, Path] = {}
+    for base in SKILL_ROOTS:
+        for skill in sorted(base.glob("*/SKILL.md")):
+            found.setdefault(skill.parent.name, skill.parent)
+    return found
+
+
+def cells(line: str) -> list[str]:
+    return [c.strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+
+
+def problem_files() -> list[Path]:
+    return [f for pattern in SETTINGS["problem_tables"] for f in sorted(ROOT.glob(pattern))]
+
+
+def lesson_files() -> list[Path]:
+    return [f for pattern in SETTINGS["lesson_files"] for f in sorted(ROOT.glob(pattern))]
+
+
+def lessons() -> list[dict]:
+    """Every recorded problem or lesson: the improvement loop's memory."""
+    out = []
+    for table in problem_files():
+        for number, line in enumerate(read(table).splitlines(), 1):
+            row = cells(line) if line.startswith("|") else []
+            # | number | problem | found by | cause | fix | state |
+            if len(row) == 6 and row[0].isdigit():
+                out.append({"text": row[1], "cause": row[3], "fix": row[4], "state": row[5],
+                            "where": f"{rel(table)}:{number}"})
+    for file in [MISTAKES] if MISTAKES.is_file() else []:
+        for number, line in enumerate(read(file).splitlines(), 1):
+            if line.startswith("- "):
+                out.append({"text": line[2:], "cause": "", "fix": "", "state": "mistake", "where": f"{rel(file)}:{number}"})
+    for key, sessions in (json.loads(read(FIXES)) if FIXES.is_file() else {}).items():
+        if len(sessions) >= 2:
+            wrong, right = key.split(" => ")
+            out.append({"text": f"`{wrong}` fails here; use `{right}`", "cause": "", "fix": "", "state": "mistake",
+                        "where": f"{len(sessions)} sessions"})
+    for file in lesson_files():
+        for number, line in enumerate(read(file).splitlines(), 1):
+            if line.startswith("- ") and len(line) > 40 and not re.search(r"https?://|\((pass|FAIL)\b|\bFAIL \(", line):
+                out.append({"text": line[2:], "cause": "", "fix": "", "state": "lesson", "where": f"{rel(file)}:{number}"})
+    return out
+
+
+def memories(query: str) -> list[str]:
+    """Claude's own memory notes that match this prompt, ranked like any other lesson."""
+    notes = []
+    for file in sorted((TRANSCRIPTS / "memory").glob("*.md")):
+        if file.name != "MEMORY.md":
+            text = read(file)
+            notes.append({"text": f"{file.stem.replace('_', ' ')} {description(text)}", "about": description(text), "file": file})
+    if not notes:
+        return []
+    return [f"memory {n['file'].name}: {n['about'][:110]}" for score, n in idf_rank(query, notes, "text")[:2] if score >= 0.35]
+
+
+def outcomes() -> list[dict]:
+    """log.jsonl as signed evidence for the router; a result loses half its weight every two months."""
+    if not LOG.is_file():
+        return []
+    out = []
+    for line in read(LOG).splitlines():
+        row = json.loads(line)
+        age = (date.today() - date.fromisoformat(row["date"])).days
+        out.append({"skill": row["skill"], "value": 0.8 * row["score"] * 0.5 ** (age / 60),
+                    "words": sorted(words(row["task"]))})
+    return out
+
+
+def inputs() -> list[Path]:
+    files = [CURATED, CONFIG, LOG, MISTAKES, FIXES, *problem_files(), *lesson_files()]
+    files += [d / "SKILL.md" for d in skill_dirs().values()]
+    for folder in DOC_DIRS:
+        files += folder.rglob("*.md")
+    return [f for f in files if f.is_file()]
+
+
+def curation() -> dict:
+    """Project routing rows; a project without them still routes on skill text."""
+    return {"tasks": {}, "test": []} | (json.loads(read(CURATED)) if CURATED.is_file() else {})
+
+
+def tracked(*patterns: str) -> list[str]:
+    done = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", *patterns], cwd=ROOT,
+                          capture_output=True, text=True, check=False)
+    return done.stdout.splitlines()
+
+
+def repo_map() -> list[dict]:
+    """What any repo looks like, derived each build: top folders with their languages, manifests, CLIs, README."""
+    manifests = {"package.json", "pyproject.toml", "Cargo.toml", "go.mod", "Makefile", "docker-compose.yaml",
+                 "docker-compose.yml", "build.gradle.kts", "pom.xml", "Gemfile"}
+    folders: dict[str, dict] = {}
+    for name in tracked():
+        path = Path(name)
+        if path.parts[0].startswith("."):
+            continue
+        entry = folders.setdefault(path.parts[0] if len(path.parts) > 1 else ".",
+                                   {"files": 0, "kinds": Counter(), "has": set(), "about": ""})
+        entry["files"] += 1
+        if path.suffix in {".py", ".rs", ".kt", ".ts", ".tsx", ".js", ".go", ".java", ".rb", ".sh", ".ps1", ".sql"}:
+            entry["kinds"][path.suffix[1:]] += 1
+        if path.name in manifests:
+            entry["has"].add(path.name)
+        if path.suffix == ".py" and (ROOT / path).is_file() and "add_subparsers(" in read(ROOT / path):
+            entry["has"].add(f"CLI {name}")
+        if path.name.lower() == "readme.md" and len(path.parts) <= 2 and (ROOT / path).is_file():
+            text = read(ROOT / path)
+            title = re.search(r"^# +(.+)$", text, re.M)
+            entry["about"] = " / ".join([*([title.group(1).strip()] if title else []), *(h["heading"] for h in headings(text)[:5])])
+    out = []
+    for folder, entry in sorted(folders.items(), key=lambda pair: -pair[1]["files"]):
+        facts = [f"{entry['files']} files", ", ".join(k for k, _ in entry["kinds"].most_common(3)),
+                 ", ".join(sorted(entry["has"])[:5]), entry["about"]]
+        out.append({"folder": folder, "facts": "; ".join(f for f in facts if f)})
+    return out[:30]
+
+
+def doctor_notes(graph: dict) -> str:
+    """The repo's own doctor file: written on the first run, rewritten as sessions teach it more."""
+    fixes = json.loads(read(FIXES)) if FIXES.is_file() else {}
+    noted = [x for x in graph["lessons"] if x["state"] == "mistake"]
+    out = ["# This repo, as skillgraph sees it", "",
+           f"Written by `sg.py` on {date.today().isoformat()}; rewritten after each session. Do not edit: put a rule in",
+           "the owning skill, or record it with `sg.py learn`.", "", "## Layout"]
+    out += [f"- `{area['folder']}`: {area['facts']}" for area in graph["map"]]
+    out += ["", "## Mistakes not to repeat"]
+    out += [f"- {x['text']}" for x in noted[-20:]] or ["- none recorded yet"]
+    out += ["", "## Commands that needed a second try"]
+    out += [f"- `{key.split(' => ')[0]}` -> `{key.split(' => ')[1]}` ({len(sessions)} sessions)"
+            for key, sessions in sorted(fixes.items(), key=lambda kv: -len(kv[1]))[:12]] or ["- none seen yet"]
+    text = "\n".join(out) + "\n"
+    if DOCTOR.parent.is_dir():
+        DOCTOR.write_text(text, encoding="utf-8")
+    return text
+
+
+def build() -> dict:
+    curated = curation()
+    skills, tasks = {}, []
+    for name, folder in skill_dirs().items():
+        text = read(folder / "SKILL.md")
+        rows = curated["tasks"].get(name, [])
+        scripts = [{"path": rel(p), "purpose": ""} for p in sorted(folder.rglob("*"))
+                   if p.suffix in {".py", ".ps1", ".sh"} and "__pycache__" not in p.parts]
+        skills[name] = {"file": rel(folder / "SKILL.md"), "description": description(text),
+                        "sections": headings(text), "body": text, "scripts": scripts, "tasks": rows}
+        tasks += [{"task": row, "skill": name} for row in rows]
+    docs = []
+    for folder in DOC_DIRS:
+        for file in sorted(folder.rglob("*.md")):
+            if file.stem not in {"INDEX", "README"}:
+                text = read(file)
+                head = " ".join(h["heading"] for h in headings(text))
+                docs.append({"file": rel(file), "text": f"{file.stem.replace('-', ' ')} {text[:600]} {head}"})
+    areas = repo_map()
+    # A folder is a place to point at too, so a repo with no docs or skills still gets an answer.
+    docs += [{"file": f"{a['folder']}/", "text": f"{a['folder']} {a['facts']}"} for a in areas if a["folder"] != "."]
+    graph = {"map": areas, "skills": skills, "tasks": tasks, "docs": docs, "lessons": lessons(), "outcomes": outcomes()}
+    temp = GRAPH.with_suffix(f".{os.getpid()}.tmp")
+    temp.write_text(json.dumps(graph, ensure_ascii=False), encoding="utf-8")
+    os.replace(temp, GRAPH)
+    if not DOCTOR.is_file():
+        doctor_notes(graph)
+    return graph
+
+
+def load() -> dict:
+    if GRAPH.is_file() and max(f.stat().st_mtime for f in [*inputs(), Path(__file__)]) <= GRAPH.stat().st_mtime:
+        return json.loads(read(GRAPH))
+    return build()
+
+
+def idf_rank(query: str, items: list[dict], key: str) -> list[tuple[float, dict]]:
+    """Share of the query's information (idf mass) that each item covers; an item sharing one word scores 0."""
+    bags = [set(words(item[key])) for item in items]
+    seen = Counter(t for bag in bags for t in bag)
+    weight = {t: math.log(1 + len(bags) / (1 + seen[t])) for t in words(query)}
+    total = sum(weight.values()) or 1.0
+    need = min(2, len(weight))
+    scored = [(sum(weight[t] for t in weight if t in bag) / total if len(weight.keys() & bag) >= need else 0.0, item)
+              for bag, item in zip(bags, items)]
+    return sorted(scored, key=lambda pair: -pair[0])
+
+
+def route(graph: dict, query: str, top: int = 3) -> list[str]:
+    """Best first; empty when no skill shares enough words to be worth reading."""
+    if not words(query) or not graph["skills"]:
+        return []
+    router = Router(graph)
+    lexical = router.lexical(query)
+    scores = router.rank(query)
+    ranked = list(scores)
+    asked = set(words(query))
+
+    owners: dict[str, set[str]] = {}
+    for task in graph["tasks"]:
+        for term in words(task["task"]):
+            owners.setdefault(term, set()).add(task["skill"])
+
+    # A real match shares two words with a curated row, one word only that skill's rows use, or its name.
+    def named(name: str) -> bool:
+        # Example requests vouch for a skill; without any, only its whole name does.
+        parts = set(words(name.replace("-", " ")))
+        return bool(parts & asked) if graph["skills"][name]["tasks"] else parts <= asked
+
+    def meant(name: str) -> bool:
+        rows = graph["skills"][name]["tasks"]
+        best = max((len(asked & set(words(row))) for row in rows), default=0)
+        rare = asked & {t for t in owners if len(owners[t]) == 1} & {t for row in rows for t in words(row)}
+        described = 0 if rows else len(asked & set(words(graph["skills"][name]["description"])))
+        return best >= 2 or described >= 2 or bool(rare and len(asked) <= 8) or named(name)
+
+    if not any(meant(s) for s in ranked[:top]):
+        return []
+    return [s for s in ranked[:top] if scores[s] >= scores[ranked[0]] * 0.15 and lexical[s] > 0
+            and (graph["skills"][s]["tasks"] or meant(s))]
+
+
+def brief(graph: dict, query: str) -> str:
+    out = []
+    cache = summaries()
+    for name in route(graph, query):
+        skill = graph["skills"][name]
+        hits = [s for score, s in idf_rank(query, skill["sections"], "heading")[:2] if score > 0.15]
+        where = "; ".join(f"L{s['line']} {s['heading'][:50]}" for s in hits)
+        out.append(f"skill {name}  {skill['file']}" + (f"  ({where})" if where else ""))
+        # A summary of an older version of the skill would mislead: inject only a current one.
+        if cache.get(name, {}).get("of") == fingerprint(skill["body"]):
+            out.append(f"      {cache[name]['gist']}")
+    routed = bool(out)
+    out = out or ["skill: no match, search normally"]
+    out += [f"doc   {d['file']}" for score, d in idf_rank(query, graph["docs"], "text")[:2] if score >= (0.4 if d["file"].endswith("/") else 0.55)]
+    out += [f"past  [{x['state']}] {x['text'][:110]}  {x['where']}"
+            for score, x in idf_rank(query, graph["lessons"], "text")[:3]
+            if score >= (0.25 if x["state"] == "mistake" else 0.35)]
+    # With no skill matched, loose word overlap with old lessons is noise; recorded mistakes still show.
+    return "\n".join(out if routed else [out[0], *[line for line in out[1:] if line.startswith(("doc", "past  [mistake]"))]])
+
+
+def ask(question: str, attached: Path | None = None) -> str:
+    """Opencode for general information and summaries only. No --auto: it can answer, not change files."""
+    chosen = SETTINGS["opencode"]
+    if not chosen.get("enabled"):
+        raise SystemExit(f"opencode is off: set opencode.enabled in {CONFIG.name}")
+    program = shutil.which("opencode")
+    if not program:
+        raise SystemExit("opencode is not on PATH")
+    command = [program, "run", question.replace("\n", " ")]
+    command += ["--model", chosen["model"]] if chosen.get("model") else []
+    command += ["--file", str(attached)] if attached else []
+    done = subprocess.run(command, cwd=ROOT, capture_output=True, encoding="utf-8", errors="replace",
+                          stdin=subprocess.DEVNULL, timeout=600, check=False)
+    if done.returncode:
+        raise SystemExit(f"opencode failed ({done.returncode}): {done.stderr[-600:]}")
+    return re.sub(r"\x1b\[[0-9;]*m", "", done.stdout).strip()
+
+
+def fingerprint(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def summaries() -> dict:
+    return json.loads(read(SUMMARIES)) if SUMMARIES.is_file() else {}
+
+
+def summarize(graph: dict) -> str:
+    """Once per changed skill, opencode writes what the brief injects. Only skills listed in config are ever sent."""
+    allowed = SETTINGS["opencode"].get("summarize") or []
+    cache = summaries()
+    stale = [(name, skill) for name, skill in graph["skills"].items()
+             if any(fnmatch.fnmatch(name, pattern) for pattern in allowed)
+             and cache.get(name, {}).get("of") != fingerprint(skill["body"])]
+    written = 0
+    for start in range(0, len(stale), 6):
+        batch = stale[start:start + 6]
+        BATCH.write_text("\n\n".join(f"=== SKILL {name} ===\n{skill['body'][:6000]}" for name, skill in batch), encoding="utf-8")
+        reply = ask("For each SKILL in the attached file write what an agent must know before using it: the command or "
+                    "first step and the one rule most often broken, under 220 characters. Reply with only a JSON object "
+                    "mapping skill name to that text.", BATCH)
+        found = re.search(r"\{.*\}", reply, re.S)
+        answers = json.loads(found.group(0)) if found else {}
+        for name, skill in batch:
+            if isinstance(answers.get(name), str):
+                cache[name] = {"of": fingerprint(skill["body"]), "gist": " ".join(answers[name].split())[:260]}
+                written += 1
+        SUMMARIES.write_text(json.dumps(cache, indent=1, ensure_ascii=False), encoding="utf-8")
+    BATCH.unlink(missing_ok=True)
+    return f"{written} of {len(stale)} stale summaries written"
+
+
+def scaffold(name: str, what: str, asked: str) -> str:
+    """A new project tool = a skill folder with a script and a routing row, so the next task finds it."""
+    folder = SKILL_ROOTS[0] / name
+    if folder.exists():
+        raise SystemExit(f"{rel(folder)} exists: add to it instead")
+    script = folder / "scripts" / f"{name.replace('-', '_')}.py"
+    script.parent.mkdir(parents=True)
+    script.write_text(f'\"\"\"{what}\"\"\"\nimport argparse\n\nargparse.ArgumentParser(description=__doc__).parse_args()\nraise SystemExit("not written yet")\n',
+                      encoding="utf-8", newline="\n")
+    (folder / "SKILL.md").write_text(f"---\nname: {name}\ndescription: {json.dumps(what, ensure_ascii=False)}\n---\n\n# {name}\n\n## Run\n\n`{rel(script)}`\n",
+                                     encoding="utf-8", newline="\n")
+    curated = curation()
+    curated["tasks"][name] = [asked]
+    CURATED.write_text(json.dumps(curated, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    return f"created {rel(script)} and {rel(folder / 'SKILL.md')}"
+
+
+def record(task: str, skill: str, score: int, key: str = "") -> None:
+    """One route outcome; the router reads these back with a two-month half-life."""
+    row = {"date": date.today().isoformat(), "task": task, "skill": skill, "score": score} | ({"id": key} if key else {})
+    with LOG.open("a", encoding="utf-8") as log:
+        log.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def command_shape(command: str) -> str:
+    """What a command does, not its literals: inline code is keyed by the files and modules it touches."""
+    text = command.strip()
+    if not text:
+        return ""
+    if re.search(r"python(\.exe)?\s+(-I\s+)?(-c\b|-\s*<<)", text):
+        touched = set(re.findall(r"[\w-]+\.(?:json|txt|md|yaml|db|png|mp4|wav|jsonl)\b", text))
+        modules = set(re.findall(r"^\s*(?:import|from)\s+([\w.]+)", text, re.M)) - set(sys.stdlib_module_names)
+        keys = sorted(touched | modules)
+        return f"inline python on {', '.join(keys[:2])}" if keys else ""
+    line = re.sub(r"^((cd|export)\s+[^&;\n]*(&&|;|\n)\s*|[A-Z_]+=\S+\s+)+", "", text)
+    line = line.splitlines()[0] if line else ""
+    line = re.sub(r"\"[^\"]*\"|'[^']*'", "S", line)
+    line = re.sub(r"(?:[A-Za-z]:)?(?:[\w.\-]*[/\\])+([\w.\-]+)", r"\1", line)
+    words = [w for w in re.split(r"[|;&>]", line)[0].split()
+             if not w.startswith("-") and w not in {"S", "timeout"} and "=" not in w and not w.isdigit()]
+    if words[:2] == ["docker", "compose"]:
+        return " ".join(["docker compose", *[w for w in words[2:] if not w.endswith((".yaml", ".yml"))][:4]])
+    return " ".join(words[:3]) if len(words) > 1 else ""
+
+
+def shell_history() -> list[tuple[str, str, bool]]:
+    """(session, command, failed) for every shell call in this project's local agent transcripts."""
+    out = []
+    for file in TRANSCRIPTS.glob("*.jsonl"):
+        calls, failed = {}, set()
+        for line in file.open(encoding="utf-8", errors="replace"):
+            if '"tool_use' not in line:
+                continue
+            content = json.loads(line).get("message", {}).get("content")
+            for part in content if isinstance(content, list) else []:
+                if part.get("type") == "tool_use" and part.get("name") in {"Bash", "PowerShell"}:
+                    calls[part["id"]] = part.get("input", {}).get("command", "")
+                elif part.get("type") == "tool_result" and part.get("is_error"):
+                    failed.add(part.get("tool_use_id"))
+        out += [(file.stem, command, key in failed) for key, command in calls.items()]
+    return out
+
+
+def repeated_commands(history: list) -> list[tuple[int, int, str]]:
+    trivial = re.compile(r"^(ls|cd|cat|echo|head|tail|wc|grep|sed|pwd|sleep|find|cp|mv|mkdir|rm|git|for|Get-\w+|Start-\w+)\b")
+    count, sessions = Counter(), {}
+    for session, command, _ in history:
+        shape = command_shape(command)
+        if len(shape) > 8 and not trivial.match(shape):
+            count[shape] += 1
+            sessions.setdefault(shape, set()).add(session)
+    return [(n, len(sessions[s]), s) for s, n in count.most_common() if n >= 8 and len(sessions[s]) >= 3][:15]
+
+
+def failing_commands(history: list) -> list[tuple[int, int, str]]:
+    """Commands that keep failing: give the tool better defaults or a clearer error."""
+    runs, fails = Counter(), Counter()
+    for _, command, failed in history:
+        shape = command_shape(command)
+        if len(shape) > 8:
+            runs[shape] += 1
+            fails[shape] += failed
+    worst = [(f, runs[s], s) for s, f in fails.most_common() if f >= 5 and f / runs[s] >= 0.2]
+    return worst[:8]
+
+
+def script_families(history: list) -> list[str]:
+    """Folders of loose scripts that get run a lot: they want one CLI, or to join the CLI beside them."""
+    listed = tracked("*.py", "*.sh", "*.ps1")
+    ran = Counter()
+    for _, command, _ in history:
+        ran.update(set(re.findall(r"([\w-]+\.(?:py|sh|ps1))\b", command)))
+    folders: dict[str, dict] = {}
+    for name in listed:
+        path = ROOT / name
+        if not path.is_file() or any(part in {"tests", "test"} for part in path.parts):
+            continue
+        source = read(path)
+        entry = folders.setdefault(Path(name).parent.as_posix(), {"cli": [], "loose": []})
+        if "add_subparsers(" in source:
+            entry["cli"].append(path.name)
+        elif path.suffix != ".py" or "__main__" in source:
+            entry["loose"].append(path.name)
+    out = []
+    for folder, entry in folders.items():
+        used = sorted((n for n in entry["loose"] if ran[n] >= 3), key=lambda n: -ran[n])
+        if len(used) < 4:
+            continue
+        advice = f"fold into {entry['cli'][0]}" if entry["cli"] else "no CLI here: propose one with a subcommand each"
+        names = ", ".join(f"{n} ({ran[n]}x)" for n in used[:5])
+        out.append((sum(ran[n] for n in used), f"- {folder}: {len(used)} scripts run by hand, {advice}. {names}"))
+    return [line for _, line in sorted(out, reverse=True)[:8]]
+
+
+def progress(history: list) -> str:
+    """One row a day in study.jsonl, so later runs show whether the tools are helping."""
+    total = len(history) or 1
+    inline = sum(command_shape(c).startswith("inline python") for _, c, _ in history)
+    row = {"date": date.today().isoformat(), "commands": len(history),
+           "inline_percent": round(100 * inline / total, 1), "failed_percent": round(100 * sum(f for *_, f in history) / total, 1)}
+    past = [json.loads(line) for line in read(STUDY).splitlines()] if STUDY.is_file() else []
+    past = [p for p in past if p["date"] != row["date"]]
+    STUDY.write_text("".join(json.dumps(p) + "\n" for p in [*past, row]), encoding="utf-8")
+    before = f" (was {past[0]['inline_percent']}% / {past[0]['failed_percent']}% on {past[0]['date']})" if past else ""
+    return f"{row['commands']} shell calls: {row['inline_percent']}% inline one-off code, {row['failed_percent']}% failed{before}"
+
+
+PUSHBACK = re.compile(r"^(no\b|nope\b|not (that|this)|wrong\b|stop\b|why\b|dont\b|don't\b)|\b(i (said|told)|you (didnt|didn't|forgot|missed)|"
+                      r"again\b|cant see|can't see|not working|that is why|thats why)", re.I)
+INJECTED = re.compile(r"<(system-reminder|task-notification|agent-message|command-\w+)\b.*?</\1[^>]*>", re.S)
+
+
+def turns(file: Path) -> list[dict]:
+    """One entry per user message: what they said, what the agent did about it."""
+    out: list[dict] = []
+    calls: dict[str, dict] = {}
+    for line in file.open(encoding="utf-8", errors="replace"):
+        row = json.loads(line)
+        content = row.get("message", {}).get("content")
+        if row.get("isMeta") or row.get("isSidechain") or content is None:
+            continue
+        parts = [{"type": "text", "text": content}] if isinstance(content, str) else content
+        said = " ".join(p.get("text", "") for p in parts if p.get("type") == "text")
+        said = " ".join(INJECTED.sub(" ", said).split())
+        if row.get("type") == "user" and said and not said.startswith(("Base directory", "[", "This session is being")):
+            out.append({"said": said[:400], "skills": [], "calls": []})
+        for part in parts:
+            if not out:
+                break
+            if part.get("type") == "tool_use":
+                given = part.get("input", {})
+                opened = given.get("skill", "") if part.get("name") == "Skill" else ""
+                found = re.search(r"skills[/\\]([\w-]+)[/\\]SKILL\.md", str(given.get("file_path", "")))
+                opened = found.group(1) if found else opened.split(":")[-1]
+                if opened:
+                    out[-1]["skills"].append(opened)
+                if part.get("name") in {"Bash", "PowerShell"}:
+                    calls[part["id"]] = {"command": given.get("command", ""), "failed": False}
+                    out[-1]["calls"].append(calls[part["id"]])
+            elif part.get("type") == "tool_result" and part.get("is_error") and part.get("tool_use_id") in calls:
+                calls[part["tool_use_id"]]["failed"] = True
+    return out
+
+
+def command_fixes(history: list[dict]) -> list[tuple[str, str]]:
+    """A command that failed, then the same program worked within three calls: (wrong, right)."""
+    calls = [c for turn in history for c in turn["calls"]]
+    out = []
+    for i, call in enumerate(calls):
+        shape = command_shape(call["command"])
+        if not call["failed"] or len(shape) <= 8 or shape.startswith("inline python"):
+            continue
+        for later in calls[i + 1:i + 4]:
+            other = command_shape(later["command"])
+            if not later["failed"] and other != shape and other.split()[:1] == shape.split()[:1]:
+                out.append((shape, other))
+                break
+    return out
+
+
+def review(graph: dict, files: list[Path]) -> str:
+    """Find the wrong turns. Rewards and twice-seen command fixes apply themselves; the rest is for the agent."""
+    logged = [json.loads(line) for line in read(LOG).splitlines()] if LOG.is_file() else []
+    seen = {row.get("id") for row in logged}
+    fixes = json.loads(read(FIXES)) if FIXES.is_file() else {}
+    pushed, detours = [], []
+    for file in files:
+        history = turns(file)
+        for number, turn in enumerate(history):
+            opened = [s for s in dict.fromkeys(turn["skills"]) if s in graph["skills"]]
+            if opened and len(words(turn["said"])) >= 2:
+                named = route(graph, turn["said"])
+                # The opened skill was right; a first pick that was passed over was a detour.
+                outcomes = [(s, 1) for s in opened] + ([(named[0], -1)] if named and named[0] not in opened else [])
+                for skill, score in outcomes:
+                    key = f"{file.stem}:{number}:{skill}"
+                    if key not in seen:
+                        seen.add(key)
+                        record(turn["said"][:200], skill, score, key)
+                if named and named[0] not in opened:
+                    detours.append(f"- router said {named[0]}, agent used {', '.join(opened)}: {turn['said'][:80]}")
+            if number and PUSHBACK.search(turn["said"]):
+                pushed.append(f"- \"{turn['said'][:120]}\" (after: \"{history[number - 1]['said'][:60]}\")")
+        for wrong, right in command_fixes(history):
+            entry = fixes.setdefault(f"{wrong} => {right}", [])
+            if file.stem not in entry:
+                entry.append(file.stem)
+    FIXES.write_text(json.dumps(fixes, indent=1), encoding="utf-8")
+    proven = [key for key, sessions in fixes.items() if len(sessions) >= 2]
+    out = ["## User pushed back (record with `learn`, or fix the skill that misled)", *pushed[-12:],
+           "", "## Router was passed over (rewards recorded)", *detours[-8:],
+           "", "## Command fixes seen in two or more sessions (now shown by the brief)"]
+    out += [f"- failed `{k.split(' => ')[0]}`, worked `{k.split(' => ')[1]}`" for k in proven[-10:]]
+    return "\n".join(out)
+
+
+def recurring_problems(graph: dict) -> list[list[dict]]:
+    """Greedy clusters of similar problem rows and lessons (idf cosine)."""
+    items = [x for x in graph["lessons"] if x["state"] != "lesson"]
+    bags = [set(words(f"{x['text']} {x['cause']}")) for x in items]
+    seen = Counter(t for bag in bags for t in bag)
+    idf = {t: math.log(len(bags) / n) for t, n in seen.items()}
+    norm = [math.sqrt(sum(idf[t] ** 2 for t in bag)) or 1.0 for bag in bags]
+    free, clusters = set(range(len(items))), []
+
+    def near(i: int, j: int) -> float:
+        return sum(idf[t] ** 2 for t in bags[i] & bags[j]) / (norm[i] * norm[j])
+
+    for i in range(len(items)):
+        if i in free:
+            group = [j for j in sorted(free) if j == i or near(i, j) >= 0.22]
+            if len(group) >= 2:
+                free -= set(group)
+                clusters.append([items[j] for j in group])
+    return sorted(clusters, key=len, reverse=True)[:8]
+
+
+def tools(graph: dict) -> str:
+    history = shell_history()
+    out = [progress(history), "", "## Script folders that want a CLI"]
+    out += script_families(history)
+    out += ["", "## Commands that keep failing (improve the tool)"]
+    out += [f"- failed {f} of {n}: `{shape}`" for f, n, shape in failing_commands(history)]
+    out += ["", "## Commands typed again and again (make each one a command or a script)"]
+    out += [f"- {n}x in {s} sessions: `{shape}`" for n, s, shape in repeated_commands(history)]
+    out += ["", "## Problems that keep coming back (candidate code check)"]
+    for group in recurring_problems(graph):
+        coded = sorted({m for x in group for m in re.findall(r"[\w-]+\.py\b|\bmk [a-z]+", x["fix"])})
+        out.append(f"- {len(group)} rows, {'checked by ' + ', '.join(coded[:4]) if coded else 'NO CHECK NAMED'}:")
+        out += [f"  - {x['text'][:100]}  ({x['where']})" for x in group[:3]]
+    open_rows = [x for x in graph["lessons"] if x["state"].startswith(("open", "trying"))]
+    out += ["", f"## Unfinished problem rows: {len(open_rows)}"]
+    out += [f"- [{x['state']}] {x['text'][:90]}  ({x['where']})" for x in open_rows[:10]]
+    return "\n".join(out)
+
+
+def doctor(graph: dict) -> str:
+    out = []
+    curated = curation()["tasks"]
+    for name, skill in graph["skills"].items():
+        if not skill["description"]:
+            out.append(f"no description (cannot be picked): {skill['file']}")
+        if not skill["tasks"]:
+            out.append(f"no routing rows in curated.json: {name}")
+        if not skill["file"].startswith("."):
+            continue
+        for number, line in enumerate(read(ROOT / skill["file"]).splitlines(), 1):
+            for path in re.findall(r"`((?:tools|scripts|deploy|\.claude)/[\w./-]+\.(?:py|ps1|sh|md))\b", line):
+                if not (ROOT / path).exists() and not (ROOT / skill["file"]).parent.joinpath(path).exists():
+                    out.append(f"dead path {path}: {skill['file']}:{number}")
+    out += [f"curated row for unknown skill: {name}" for name in curated if name not in graph["skills"]]
+    for task in graph["tasks"]:
+        first = route(graph, task["task"], 1)
+        if first[:1] != [task["skill"]]:
+            out.append(f"ambiguous: '{task['task']}' is {task['skill']}, router says {first[:1] or 'none'}")
+    return "\n".join(out) or "no findings"
+
+
+def evaluate(graph: dict) -> str:
+    """Prompts in curated.json 'test' are never used as routing rows."""
+    tests = curation()["test"]
+    router = Router(graph)
+    out = [f"{len(tests)} held-out prompts"]
+    ranked = [(list(router.rank(p))[:3], want) for p, want in tests if want]
+    out.append(f"{'ranking':11} hit@1 {sum(r[:1] == [w] for r, w in ranked)}/{len(ranked)}  "
+               f"hit@3 {sum(w in r for r, w in ranked)}/{len(ranked)}")
+    none = [p for p, want in tests if not want]
+    routed = [(route(graph, p), w) for p, w in tests if w]
+    out.append(f"{'brief':11} hit@1 {sum(r[:1] == [w] for r, w in routed)}/{len(routed)}  "
+               f"hit@3 {sum(w in r for r, w in routed)}/{len(routed)}")
+    out.append(f"'no match' prompts kept silent: {sum(not route(graph, p) for p in none)}/{len(none)}")
+    out += [f"miss: '{p}' want {w} got {route(graph, p)}" for p, w in tests if w and w not in route(graph, p)]
+    return "\n".join(out)
+
+
+ENGINE = ["skills/skillgraph/SKILL.md", "skills/skillgraph/.gitignore", "skills/skillgraph/scripts/sg.py",
+          "skills/skillgraph/scripts/router.py", "skills/skill-architect/SKILL.md",
+          "skills/skill-architect/scripts/architect_skills.py", "skills/skill-doctor/SKILL.md", "skills/tool-smith/SKILL.md"]
+PLUGIN = ".opencode/plugins/skillgraph/index.ts"
+
+
+def install(target: Path) -> str:
+    """Put the engine into another repo. Project data (config, rows, mistakes, log) is never copied."""
+    if not target.is_dir():
+        raise SystemExit(f"not a folder: {target}")
+    source = DATA.parents[1]
+    for name, origin, copy in [*((n, source / n, target / ".claude" / n) for n in ENGINE),
+                               (PLUGIN, ROOT / PLUGIN, target / PLUGIN)]:
+        if origin.is_file() and origin.resolve() != copy.resolve():
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_bytes(origin.read_bytes())
+    venv = next((p for p in (".venv/Scripts/python.exe", ".venv/bin/python") if (target / p).is_file()), None)
+    python = f'"$CLAUDE_PROJECT_DIR/{venv}"' if venv else ("python" if os.name == "nt" else "python3")
+    script = f'{python} "$CLAUDE_PROJECT_DIR/.claude/skills/skillgraph/scripts/sg.py"'
+    settings = target / ".claude" / "settings.json"
+    loaded = json.loads(read(settings)) if settings.is_file() else {}
+    added = False
+    for event, command in (("UserPromptSubmit", f"{script} hook"), ("SessionEnd", f"{script} review --hook")):
+        groups = loaded.setdefault("hooks", {}).setdefault(event, [])
+        if not any("skillgraph" in hook.get("command", "") for group in groups for hook in group.get("hooks", [])):
+            groups.append({"hooks": [{"type": "command", "command": command, "timeout": 30}]})
+            added = True
+    if added:
+        settings.write_text(json.dumps(loaded, indent=2) + "\n", encoding="utf-8", newline="\n")
+    print(f"installed into {target}. First study of its skills, sessions and scripts:\n", flush=True)
+    engine = str(target / ".claude" / "skills" / "skillgraph" / "scripts" / "sg.py")
+    for command in (["review", "--all"], ["tools"]):
+        subprocess.run([sys.executable, engine, *command], check=False)
+    return "\nNext: add curated.json rows and config.yaml ledgers (see SKILL.md)."
+
+
+def main() -> None:
+    sys.stdout.reconfigure(encoding="utf-8")
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("brief").add_argument("words", nargs="+")
+    reward = sub.add_parser("reward")
+    reward.add_argument("task")
+    reward.add_argument("skill")
+    reward.add_argument("score", type=int, choices=[-1, 1])
+    sub.add_parser("tools").add_argument("--write", action="store_true", help=f"save to {IDEAS.name}")
+    sub.add_parser("summarize")
+    back = sub.add_parser("review")
+    back.add_argument("--all", action="store_true", help="every session, not only the newest")
+    back.add_argument("--hook", action="store_true", help="SessionEnd: take the transcript from stdin, write REVIEW.md")
+    job = sub.add_parser("ask")
+    job.add_argument("question")
+    job.add_argument("--file", type=Path)
+    learn = sub.add_parser("learn")
+    learn.add_argument("what", help="what went wrong")
+    learn.add_argument("rule", help="what to do next time")
+    learn.add_argument("--skill", help="the skill that should have been used: also rewards that route")
+    new = sub.add_parser("new")
+    new.add_argument("name")
+    new.add_argument("what", help="one line: what the tool does")
+    new.add_argument("asked", help="words a user would ask it with")
+    sub.add_parser("install").add_argument("target", type=Path, help="repo to put the skill graph into")
+    for name in ("doctor", "eval", "build", "hook"):
+        sub.add_parser(name)
+    args = parser.parse_args()
+
+    if args.command == "learn" and args.skill and args.skill not in skill_dirs():
+        raise SystemExit(f"unknown skill: {args.skill}")
+    if args.command == "learn":
+        with MISTAKES.open("a", encoding="utf-8", newline="\n") as ledger:
+            ledger.write(f"- {date.today().isoformat()} {args.what} Rule: {args.rule}\n")
+        if args.skill:
+            record(args.what, args.skill, 1)
+        return
+    if args.command == "install":
+        print(install(args.target.resolve()))
+        return
+    if args.command == "ask":
+        print(ask(args.question, args.file))
+        return
+    if args.command == "new":
+        print(scaffold(args.name, args.what, args.asked))
+        return
+    if args.command == "hook":
+        # Claude Code UserPromptSubmit: stdout joins the context. Silent unless the graph has something.
+        sys.stdin.reconfigure(encoding="utf-8")
+        prompt = json.load(sys.stdin).get("prompt", "")
+        if len(words(prompt)) < 3:
+            return
+        found = brief(load(), prompt[:600])
+        lines = [] if found == "skill: no match, search normally" else found.splitlines()
+        lines += memories(prompt[:600])
+        if lines:
+            print("skillgraph (open only what is named here, then act):\n" + "\n".join(lines))
+        return
+
+    if args.command == "reward":
+        if args.skill not in skill_dirs():
+            raise SystemExit(f"unknown skill: {args.skill}")
+        record(args.task, args.skill, args.score)
+        return
+    graph = build() if args.command == "build" else load()
+    if args.command == "review":
+        if args.hook:
+            sys.stdin.reconfigure(encoding="utf-8")
+            files = [Path(path) for path in [json.load(sys.stdin).get("transcript_path")] if path]
+            REVIEW.write_text(review(graph, files) + "\n", encoding="utf-8")
+            doctor_notes(build())
+            return
+        files = sorted(TRANSCRIPTS.glob("*.jsonl"), key=lambda f: f.stat().st_mtime)
+        print(review(graph, files if args.all else files[-1:]))
+        doctor_notes(build())
+        return
+    if args.command == "brief":
+        print(brief(graph, " ".join(args.words)))
+    elif args.command == "tools":
+        report = tools(graph)
+        if args.write:
+            IDEAS.write_text(f"# Tool ideas, {date.today()}\n\n{report}\n", encoding="utf-8")
+        print(report)
+    elif args.command == "summarize":
+        print(summarize(graph))
+    elif args.command == "doctor":
+        print(doctor(graph))
+    elif args.command == "eval":
+        print(evaluate(graph))
+    else:
+        print(f"{len(graph['skills'])} skills, {len(graph['docs'])} docs, {len(graph['lessons'])} lessons")
+
+
+if __name__ == "__main__":
+    main()
