@@ -63,6 +63,6 @@ skillgraph up demo.skill
 ## Notes
 
 - Never commit tokens; use the `pypi` environment + trusted publishing.
-- `requires-python = ">=3.10"`.
+- `requires-python = ">=3.12"`.
 - Distribution name is `skillgraph-py`; import name and CLI are `skillgraph`.
 - Web extras are optional: `pip install "skillgraph-py[web]"`.
