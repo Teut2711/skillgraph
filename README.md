@@ -61,6 +61,7 @@ flowchart LR
 | `review --all` | finds wrong turns in past sessions: rewards the skill actually used, learns command fixes, lists your pushback (also runs at session end) |
 | `tools` | studies local agent transcripts: scripts that want a CLI, failing and retyped commands, trend |
 | `new <name> "<what>" "<asked as>"` | scaffolds a project tool |
+| `resolve` | finishes a git merge conflict in skillgraph's own files |
 | `usage --days 7` | token report: by kind, day and session, what loads every time, what to change |
 | `doctor [repo or skill]`, `eval` | routing health and accuracy on your own prompts |
 
@@ -82,6 +83,26 @@ A single repo needs none of this and works the same as before.
 Add a submodule and it is used from your next request on. To see what changed since last time, type `/skillgraph scan`
 (no tokens): repos, skills, mistakes and problems added or gone, and new commits per repo. Installing and scanning also give each
 submodule its own empty mistakes and routing files, to commit in that repo; `repos_skip` in `config.json` leaves one out.
+
+### Several developers on one repo
+
+Commit what the installer adds. The hooks name no path or Python of your machine, so they run on every clone: with the Python
+that `install.sh` made there, else any Python 3.12 or newer, else `uv`. A teammate who has none of these is told so once per
+session, and nothing else happens. On Windows the hooks need Git Bash, which comes with Git for Windows.
+
+| In git, for everybody | Only on your machine |
+|---|---|
+| mistakes, rules, routing rows, verdicts, settings, skills | rewards, token reports, comments, history, what is kept about you |
+
+- **Who**: the dashboard shows who recorded each mistake, added each skill and approved each rule, by their git `user.name`
+  (never the address). For mistakes it is `git blame`: a line only on your disk is yours, a reworded one its last editor's.
+- **Two people add a mistake**: no conflict, git keeps both lines. If one rewords a line while the other adds one right next to
+  it, both wordings can stay: forget one.
+- **A conflict in the JSON files**: hooks and rules go on with both sides, and nothing is written there until
+  `sg.py resolve` joins them. Where they contradict each other it asks, and `--take top` or `bottom` settles it.
+- **An approved rule refuses for everybody** once it is pulled. The refusal says who approved it.
+
+Tested on Windows 11 and on Linux (Ubuntu). macOS is supported in the code but not tested.
 
 ### Dashboard
 
@@ -107,7 +128,7 @@ uvx --from "skillgraph-py[web] @ git+https://github.com/Teut2711/skillgraph" ski
 | Page | Shows | You can |
 |---|---|---|
 | Overview | charts per day: suggestions that were used, how often you pushed back, tokens | hover, zoom, open as a table |
-| Mistakes | your corrections, their rules, and whether a skill states them | record, edit, forget, comment |
+| Mistakes | corrections, who recorded them, their rules, and whether a skill states them | record, edit, forget, comment |
 | Skills | every skill, newest first: where it came from, its text and files | select a range of lines and comment |
 | Comments | what you asked and what the agent answered | comment, resolve |
 | Problems | what the doctor found | mark to fix, later, not a problem; comment |

@@ -584,7 +584,8 @@ def test_what_the_user_means_is_shown_to_claude_alone(repo: Path) -> None:
     for command in (["brief", ask], ["brief", "relax it please now"], ["state"]):
         assert "last letters" not in (out := sg(repo, *command).stdout) and "change it now" not in out
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    ignored = subprocess.run(["git", "check-ignore", ".claude/skills/skillgraph/about-user.jsonl"], cwd=repo, check=False)
+    private = ".claude/skills/skillgraph/about-user.jsonl"
+    ignored = subprocess.run(["git", "check-ignore", private], cwd=repo, check=False)
     assert ignored.returncode == 0
     sg(repo.parent / repo.name, "install", str(repo))
     key = re.search(r"(\w{6})  mixed up", typed(repo, "me"))[1]
@@ -642,7 +643,7 @@ def test_doctor_on_one_repo_or_skill(repo: Path) -> None:
 
 def test_a_suggestion_is_made_once_per_session_until_compaction(repo: Path) -> None:
     def ask(session: str) -> str:
-        return sg(repo, "hook", stdin=json.dumps({"prompt": "billing invoice export steps", "session_id": session})).stdout
+        return prompt(repo, "billing invoice export steps", session)
 
     assert "skill billing-invoice-export" in ask("one")
     assert ask("one") == ""
@@ -706,8 +707,10 @@ def test_usage_counts_suggested_and_opened_skills(repo: Path, tmp_path: Path) ->
     )
     now = datetime.now(timezone.utc).isoformat()
     brief = {"type": "hook_success", "content": "skillgraph (open only):\nskill a-one  x\nskill b-two  y"}
-    use = {"type": "tool_use", "id": "1", "name": "Read", "input": {"file_path": "C:\\r\\.claude\\skills\\a-one\\SKILL.md"}}
-    rows = [{"timestamp": now, "attachment": brief}, {"timestamp": now, "type": "assistant", "message": {"content": [use]}}]
+    opened = {"file_path": "C:\\r\\.claude\\skills\\a-one\\SKILL.md"}
+    use = {"type": "tool_use", "id": "1", "name": "Read", "input": opened}
+    answer = {"timestamp": now, "type": "assistant", "message": {"content": [use]}}
+    rows = [{"timestamp": now, "attachment": brief}, answer]
     log = tmp_path / "log.jsonl"
     log.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
     scripts = repo / ".claude" / "skills" / "skillgraph" / "scripts"

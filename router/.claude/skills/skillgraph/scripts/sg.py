@@ -22,6 +22,7 @@
     sg.py guard                                  rules.json, for Claude Code's PreToolUse hook
     sg.py install <repo>                         put the engine and its hook into another repo
     sg.py scan                                   read every repo again and say what changed since the last scan
+    sg.py resolve [--take top|bottom]            finish a git merge conflict in skillgraph's own files
     sg.py repos                                  what kind of project this folder is, and the parts found in it
     sg.py state                                  everything recorded so far, as JSON, for `skillgraph dashboard`
     sg.py build                                  rebuild graph.json (brief does it when stale)
@@ -48,6 +49,7 @@ from pathlib import Path
 
 import checks
 import repos
+import shared
 from graph import activate, edges
 
 from router import Router, fields, weigh, words
@@ -91,7 +93,7 @@ DEFAULTS = {"skill_roots": [".claude/skills", ".agents/skills", "~/.claude/skill
 def settings() -> dict:
     """config.json over the defaults. A key that starts with // is a note."""
     if CONFIG.is_file():
-        chosen = DEFAULTS | json.loads(CONFIG.read_text(encoding="utf-8"))
+        chosen = DEFAULTS | shared.load(CONFIG)
         # "repos": {"path": true or false} is what init writes; the two lists do the same by hand.
         for key, wanted in (("repos_add", True), ("repos_skip", False)):
             chosen[key] = [*chosen[key], *(name for name, used in chosen["repos"].items() if used is wanted)]
@@ -297,11 +299,10 @@ def inputs(folders: dict[str, Path]) -> list[Path]:
 
 def curation() -> dict:
     """Project routing rows; a project without them still routes on skill text."""
-    out = {"tasks": {}, "test": []} | (json.loads(read(CURATED)) if CURATED.is_file() else {})
+    out = {"tasks": {}, "test": []} | shared.load(CURATED)
     dirs = skill_dirs() if INNER else {}
     for repo in INNER:
-        file = data_file(repo, "curated.json")
-        rows = json.loads(read(file)) if file.is_file() else {}
+        rows = shared.load(data_file(repo, "curated.json"))
         # A submodule names its skills plainly; here one may carry the submodule's name.
         full = {name: f"{repo}:{name}" if f"{repo}:{name}" in dirs else name for name in rows.get("tasks", {})}
         out["tasks"] |= {full[name]: asked for name, asked in rows.get("tasks", {}).items()}
@@ -313,9 +314,8 @@ def tracked(*patterns: str) -> list[str]:
     """Files of the main folder and of every submodule, as paths from the main folder."""
     out = []
     for repo, folder in {"": ROOT, **OWN_GIT}.items():
-        done = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", *patterns], cwd=folder,
-                              capture_output=True, encoding="utf-8", errors="replace", check=False)
-        out += [f"{repo}/{name}" if repo else name for name in done.stdout.splitlines() if name.rstrip("/") not in OWN_GIT]
+        listed = shared.git(folder, "ls-files", "-co", "--exclude-standard", *patterns)
+        out += [f"{repo}/{name}" if repo else name for name in listed.splitlines() if name.rstrip("/") not in OWN_GIT]
     return out
 
 
@@ -647,6 +647,7 @@ def rewrite_mistake(key: str, new: str) -> None:
                      if line.startswith("- ") and fingerprint(line[2:])[:6] == key), (None, 0))
     if file is None:
         raise SystemExit(f"no recorded mistake {key}: it was changed or removed; read again")
+    shared.writable(file)
     rows = read(file).splitlines()
     old = rows[at][2:]
     rows[at:at + 1] = [f"- {old[:10]} {new}"] if new else []
@@ -669,17 +670,18 @@ def scaffold(name: str, what: str, asked: str, repo: str = "") -> str:
     folder = (INNER[repo] / ".claude" / "skills" if repo else SKILL_ROOTS[0]) / name
     if folder.exists():
         raise SystemExit(f"{rel(folder)} exists: add to it instead")
+    rows = data_file(repo, "curated.json")
+    shared.writable(rows)
     script = folder / "scripts" / f"{name.replace('-', '_')}.py"
     script.parent.mkdir(parents=True)
     script.write_text(f'\"\"\"{what}\"\"\"\nimport argparse\n\nargparse.ArgumentParser(description=__doc__).parse_args()\nraise SystemExit("not written yet")\n',
                       encoding="utf-8", newline="\n")
     (folder / "SKILL.md").write_text(f"---\nname: {name}\ndescription: {json.dumps(what, ensure_ascii=False)}\n---\n\n# {name}\n\n## Run\n\n`{rel(script)}`\n",
                                      encoding="utf-8", newline="\n")
-    rows = data_file(repo, "curated.json")
-    curated = {"tasks": {}, "test": []} | (json.loads(read(rows)) if rows.is_file() else {})
+    curated = {"tasks": {}, "test": []} | shared.load(rows)
     curated["tasks"][name] = [asked]
     rows.parent.mkdir(parents=True, exist_ok=True)
-    rows.write_text(json.dumps(curated, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    shared.save(rows, curated)
     remember("skill", name)
     return f"created {rel(script)} and {rel(folder / 'SKILL.md')}"
 
@@ -999,9 +1001,19 @@ def findings(graph: dict) -> list[dict]:
         # One line, not one per skill: on a repo with no rows yet that buried every real finding.
         more = f" and {len(unrouted) - 8} more" if len(unrouted) > 8 else ""
         out.append(f"no routing rows in curated.json ({len(unrouted)}): {', '.join(unrouted[:8])}{more}")
-    verdicts = json.loads(read(DECISIONS)) if DECISIONS.is_file() else {}
+    out += [f"merge conflict in {rel(file)}: run sg.py resolve" for file in torn()]
+    verdicts = shared.load(DECISIONS)
     keys = [fingerprint(finding)[:6] for finding in out]
     return [{"id": key, "text": finding, "verdict": verdicts.get(key, "")} for key, finding in zip(keys, out, strict=True)]
+
+
+def team_files() -> list[Path]:
+    """What everybody on the repo shares through git and skillgraph itself writes."""
+    return [CONFIG, RULES, DECISIONS, DATA / "repeats.json", *kept("curated.json"), *kept("mistakes.md")]
+
+
+def torn() -> list[Path]:
+    return [file for file in team_files() if shared.conflicted(file)]
 
 
 def unknown_place(where: str) -> str:
@@ -1050,7 +1062,7 @@ def evaluate(graph: dict) -> str:
 
 def rules() -> list[dict]:
     """rules.json: {"rules": [{"id", "when": regex, "say", "tools": [...], "block": bool}]}."""
-    return json.loads(read(RULES)).get("rules", []) if RULES.is_file() else []
+    return shared.load(RULES).get("rules", [])
 
 
 def guard(event: dict) -> tuple[list[str], bool]:
@@ -1068,7 +1080,8 @@ def guard(event: dict) -> tuple[list[str], bool]:
             continue  # doctor names broken rules; a tool call must not fail on one
         # A blocking rule holds every time.
         if fires and (rule.get("block") or rule["id"] not in told):
-            said.append(f"rule {rule['id']}: {rule['say']}")
+            by = f" (approved by {rule['approved_by']})" if rule.get("block") and rule.get("approved_by") else ""
+            said.append(f"rule {rule['id']}: {rule['say']}{by}")
             blocked = blocked or bool(rule.get("block"))
             told.add(rule["id"])
     if said:
@@ -1105,7 +1118,7 @@ def forget_told(session: str) -> None:
 
 
 def save_rules(kept: list[dict]) -> None:
-    RULES.write_text(json.dumps({"rules": kept}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    shared.save(RULES, {"rules": kept})
 
 
 def add_rule(when: str, say: str, tools: list[str], waits: str = "") -> str:
@@ -1120,32 +1133,30 @@ def add_rule(when: str, say: str, tools: list[str], waits: str = "") -> str:
         return same["id"]
     name += f"-{len(kept) + 1}" if any(r.get("id") == name for r in kept) else ""
     # Shell tools by default: a Write that only mentions the phrase must not be refused.
-    kept.append({"id": name, "when": when, "say": say, "tools": tools} | ({"waits": waits} if waits else {}))
+    kept.append({"id": name, "when": when, "say": say, "tools": tools, "by": shared.me(ROOT)} | ({"waits": waits} if waits else {}))
     save_rules(kept)
     remember("rule", f"{name}: {say}")
     return name
 
 
-def repo_python(target: Path) -> str:
-    homes = (".claude/skills/skillgraph/.venv", ".venv")  # our own first: install.sh makes it
-    pythons = (f"{home}/{inside}" for home in homes for inside in ("Scripts/python.exe", "bin/python"))
-    return next((p for p in pythons if (target / p).is_file()), "")
-
-
 def add_hooks(target: Path, events: list[tuple[str, str]], skill: str = "skillgraph", script: str = "sg.py") -> None:
-    """Register `<script> <verb>` on Claude Code events, once each."""
-    venv = repo_python(target)
-    python = f'"$CLAUDE_PROJECT_DIR/{venv}"' if venv else ("python" if os.name == "nt" else "python3")
-    run = f'{python} "$CLAUDE_PROJECT_DIR/.claude/skills/{skill}/scripts/{script}"'
+    """Register `<script> <verb>` on Claude Code events, once each.
+
+    settings.json is committed, so the command names no Python of this machine; one that an earlier version wrote is replaced.
+    """
+    named = f"{skill}/scripts/{script}"
+    run = f'sh "$CLAUDE_PROJECT_DIR/.claude/skills/skillgraph/run.sh" {named}'
     settings_file = target / ".claude" / "settings.json"
     loaded = json.loads(read(settings_file)) if settings_file.is_file() else {}
-    added = False
+    before = json.dumps(loaded)
     for event, verb in events:
         groups = loaded.setdefault("hooks", {}).setdefault(event, [])
-        if not any(f"/{skill}/scripts/" in hook.get("command", "").replace("\\", "/") for group in groups for hook in group.get("hooks", [])):
+        ours = [hook for group in groups for hook in group.get("hooks", []) if named in hook.get("command", "").replace("\\", "/")]
+        for hook in ours:
+            hook["command"] = f"{run} {verb}"
+        if not ours:
             groups.append({"hooks": [{"type": "command", "command": f"{run} {verb}", "timeout": 30}]})
-            added = True
-    if added:
+    if json.dumps(loaded) != before:
         settings_file.parent.mkdir(parents=True, exist_ok=True)
         settings_file.write_text(json.dumps(loaded, indent=2) + "\n", encoding="utf-8", newline="\n")
 
@@ -1154,7 +1165,8 @@ COMMANDS = ("help", "init", "scan", "dashboard", "dashboard-stop", "learn", "usa
             "approve", "reject", "me")
 ENGINE = ["skills/skillgraph/SKILL.md",
           *(f"commands/skillgraph/{name}.md" for name in COMMANDS),
-          "skills/skillgraph/.gitignore", "skills/skillgraph/scripts/sg.py",
+          "skills/skillgraph/.gitignore", "skills/skillgraph/.gitattributes", "skills/skillgraph/run.sh",
+          "skills/skillgraph/scripts/sg.py", "skills/skillgraph/scripts/shared.py",
           "skills/skillgraph/scripts/router.py", "skills/skillgraph/scripts/graph.py",
           "skills/skillgraph/scripts/checks.py", "skills/skillgraph/scripts/approvals.py", "skills/skillgraph/scripts/person.py",
           "skills/skillgraph/scripts/launch.py", "skills/skillgraph/scripts/repos.py", "skills/skillgraph/scripts/scan.py", "skills/skillgraph/scripts/state.py", "skills/skillgraph/scripts/stop.py", "skills/skillgraph/scripts/usage.py",
@@ -1200,14 +1212,6 @@ def install(target: Path) -> str:
             copy.parent.mkdir(parents=True, exist_ok=True)
             copy.write_bytes(origin.read_bytes())
     convert(target)
-    # The menu commands name the engine's own Python where there is one.
-    venv = repo_python(target)
-    python = f"./{venv}" if venv else ("python" if os.name == "nt" else "python3")
-    for command in (*target.glob(".claude/commands/skillgraph/*.md"), *target.glob(".opencode/commands/skillgraph/*.md"),
-                    *target.glob(".opencode/commands/skillgraph.md")):
-        text = command.read_bytes().decode("utf-8")
-        named = re.sub(r"[^\s`]+(?= \.claude/skills/skillgraph/scripts/sg\.py)", lambda _: python, text)
-        command.write_bytes(named.encode("utf-8"))
     if kept:
         print(f"kept this repo's own: {', '.join(sorted(kept))}")
     events = [("UserPromptSubmit", "hook"), ("SessionStart", "hint"), ("Stop", "stop"), ("SessionEnd", "review --hook")]
@@ -1237,6 +1241,8 @@ def main() -> None:
     reward.add_argument("score", type=int, choices=[-1, 1])
     sub.add_parser("tools").add_argument("--write", action="store_true", help=f"save to {IDEAS.name}")
     sub.add_parser("summarize")
+    settle = sub.add_parser("resolve", help="finish a git merge conflict in skillgraph's own files")
+    settle.add_argument("--take", choices=["top", "bottom"], default="", help="which side holds where the two contradict")
     back = sub.add_parser("review")
     back.add_argument("--all", action="store_true", help="every session, not only the newest")
     back.add_argument("--hook", action="store_true", help="SessionEnd: take the transcript from stdin, write REVIEW.md")
@@ -1314,6 +1320,8 @@ def main() -> None:
     here = repos.near("", os.getcwd(), "", ROOT, INNER)
     if args.command == "learn":
         import approvals
+        if args.when:
+            shared.writable(RULES)
         alike = approvals.earlier(f"{args.what} {args.rule}")
         repo = here or (home_of(rel(skill_dirs()[args.skill] / "SKILL.md")) if args.skill else "")
         repo = {None: repo, "main": ""}.get(args.repo, args.repo)
@@ -1336,9 +1344,11 @@ def main() -> None:
         rewrite_mistake(args.mistake, "")
         return
     if args.command == "decide":
-        verdicts = json.loads(read(DECISIONS)) if DECISIONS.is_file() else {}
-        DECISIONS.write_text(json.dumps(verdicts | {args.finding: args.status}, indent=1) + "\n", encoding="utf-8")
+        shared.save(DECISIONS, shared.load(DECISIONS) | {args.finding: args.status}, sort=True)
         remember("verdict", f"{args.finding} {args.status}")
+        return
+    if args.command == "resolve":
+        print(shared.resolve(team_files(), args.take, rel))
         return
     if args.command == "install":
         print(install(args.target.resolve()))
@@ -1389,6 +1399,10 @@ def main() -> None:
             forget_told(str(event.get("session_id", "")))
         if event.get("source") in ("startup", "clear"):
             import launch
+            if waiting := torn():
+                print(json.dumps({"systemMessage": f"skillgraph: merge conflict in {', '.join(map(rel, waiting))}. "
+                                  "Both sides are used, nothing is saved there until you ask the agent to run: sg.py resolve"}))
+                return
             if not (DATA / "scan.json").is_file():
                 print(json.dumps({"systemMessage": "skillgraph is not set up yet: /skillgraph init, edit the config, /skillgraph scan"}))
                 return
@@ -1471,4 +1485,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except shared.Conflicted as problem:
+        raise SystemExit(str(problem)) from None

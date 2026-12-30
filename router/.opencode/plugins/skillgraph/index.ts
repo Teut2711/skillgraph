@@ -17,11 +17,11 @@ const installedAt = (from: string): string | undefined => {
   return from === parse(from).root ? undefined : installedAt(dirname(from))
 }
 
-/** The repo's own virtual environment if it has one, else whatever Python is on PATH. */
+/** The engine's own Python, which install.sh makes, else the repo's, else whatever is on PATH. */
 const interpreter = (repo: string): string => {
   const inside = process.platform === "win32" ? join("Scripts", "python.exe") : join("bin", "python")
-  const own = join(repo, ".venv", inside)
-  if (existsSync(own)) return own
+  const own = [join(repo, ".claude", "skills", "skillgraph", ".venv", inside), join(repo, ".venv", inside)].find(existsSync)
+  if (own) return own
   return process.platform === "win32" ? "python" : "python3"
 }
 

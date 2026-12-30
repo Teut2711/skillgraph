@@ -5,11 +5,11 @@ Until the user types /skillgraph approve, a proposed rule only reminds.
 """
 from __future__ import annotations
 
-import json
 import re
 from datetime import date
 
 import sg
+import shared
 
 REPEATS = sg.DATA / "repeats.json"  # mistake id -> the other days it happened; in git, like the mistakes
 ALIKE, SHARED = 0.4, 4              # share of the shorter one's words, and how many at least
@@ -18,11 +18,11 @@ BROAD = 0.02                        # of all past commands
 
 
 def repeats() -> dict[str, list[str]]:
-    return json.loads(sg.read(REPEATS)) if REPEATS.is_file() else {}
+    return shared.load(REPEATS)
 
 
 def save(kept: dict[str, list[str]]) -> None:
-    REPEATS.write_text(json.dumps(kept, indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+    shared.save(REPEATS, kept, sort=True)
 
 
 def rename(old: str, new: str) -> None:
@@ -82,6 +82,7 @@ def again(key: str, when: str, tools: list[str]) -> str:
 def waiting(only: str = "") -> str:
     rows = [r for r in sg.rules() if r.get("waits") and only in ("", r["id"])]
     return "\n".join(f"  {r['id']}  refuses: {r['when']}  ({', '.join(r.get('tools', ['every tool']))})\n      says: {r['say']}\n      {r['waits']}"
+                     + (f"\n      proposed by {r['by']}" if r.get("by") else "")
                      for r in rows)
 
 
@@ -96,10 +97,11 @@ def judge(verb: str, name: str) -> str:
         return f"No rule {name}. /skillgraph approve lists those waiting."
     rule.pop("waits", None)
     if verb == "approve":
-        rule |= {"block": True, "approved": date.today().isoformat()}
+        rule |= {"block": True, "approved": date.today().isoformat(), "approved_by": shared.me(sg.ROOT)}
     else:
         rule.pop("block", None)
         rule.pop("approved", None)
+        rule.pop("approved_by", None)
     sg.save_rules(kept)
     sg.remember("verdict", f"rule {name} {verb}")
     if verb == "approve":

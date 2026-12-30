@@ -1,0 +1,4 @@
+# Two people each adding a mistake is not a conflict: git keeps both lines. JSON must not be merged this way.
+mistakes.md text eol=lf merge=union
+*.json text eol=lf
+run.sh text eol=lf

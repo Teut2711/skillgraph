@@ -67,6 +67,13 @@ A new submodule or skill is picked up by itself at the next request. `/skillgrap
 Install and scan also set up each submodule: an empty `mistakes.md` and `curated.json` of its own. `repos_skip` keeps a
 submodule that is somebody else's code untouched.
 
+## Several people on one repo
+
+Shared through git: `mistakes.md`, `rules.json`, `repeats.json`, `curated.json`, `decisions.json`, `config.json` and the skills.
+Everything else here stays on each machine. When one of these has a merge conflict, run `$SG resolve`: it keeps both sides and
+stages nothing. Where the sides contradict each other it writes nothing and lists them: ask the user which holds, then
+`$SG resolve --take top` or `bottom`. Never choose for the user.
+
 ## Learning at each stop
 
 The Stop hook asks for one thing at a time, once: record a mistake the user corrected, write a skill for a command

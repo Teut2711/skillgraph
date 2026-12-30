@@ -4,4 +4,4 @@ argument-hint: "[repo or skill]"
 disable-model-invocation: true
 ---
 
-Use the skill-doctor skill, starting from `python .claude/skills/skillgraph/scripts/sg.py doctor [repo or skill]`. Limit it to the repo or skill named here, if any: $ARGUMENTS
+Use the skill-doctor skill, starting from `uv run --no-project --python 3.12 .claude/skills/skillgraph/scripts/sg.py doctor [repo or skill]`. Limit it to the repo or skill named here, if any: $ARGUMENTS

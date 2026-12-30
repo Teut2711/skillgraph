@@ -8,16 +8,12 @@ import sys
 import time
 
 import sg
+import shared
 
 LAST = sg.DATA / "scan.json"
 MISTAKES = "# Mistakes not to repeat in this repo\n\nWritten by skillgraph, run from the main folder.\n\n"
 ROWS = json.dumps({"tasks": {}, "test": []}, indent=2) + "\n"
 SHOWN = 8  # names per line of the report
-
-
-def git(folder, *args: str) -> str:
-    done = subprocess.run(["git", *args], cwd=folder, capture_output=True, encoding="utf-8", errors="replace", check=False)
-    return done.stdout.strip() if done.returncode == 0 else ""
 
 
 def snapshot(graph: dict) -> dict:
@@ -30,7 +26,7 @@ def snapshot(graph: dict) -> dict:
         "mistakes": {sg.fingerprint(x["text"])[:6]: x["text"][:100] for x in graph["lessons"] if x["state"] == "mistake"},
         "problems": {f["id"]: f["text"][:160] for f in sg.findings(graph) if f["verdict"] != "rejected"},
         "commits": {name or sg.ROOT.name: head for name, folder in {"": sg.ROOT, **sg.OWN_GIT}.items()
-                    if (head := git(folder, "rev-parse", "HEAD"))},
+                    if (head := shared.git(folder, "rev-parse", "HEAD").strip())},
     }
 
 
@@ -39,7 +35,7 @@ def init() -> str:
 
     Run again it only adds repos that are new, so what the user chose stays.
     """
-    kept = json.loads(sg.read(sg.CONFIG)) if sg.CONFIG.is_file() else {}
+    kept = shared.load(sg.CONFIG)
     listed = {*kept.get("repos_add", []), *kept.get("repos_skip", [])}
     # A submodule that is only not checked out yet is still wanted.
     found = {part["path"]: not part["why"] or part["kind"] == "submodule" for part in sg.PARTS if part["path"] not in listed}
@@ -68,7 +64,7 @@ def init() -> str:
     if sg.CONFIG.is_file():
         title = f"{sg.rel(sg.CONFIG)} is there already; your settings stay." + (f" Added repos: {some(list(new))}" if new else "")
     if new or not sg.CONFIG.is_file():
-        sg.CONFIG.write_text(json.dumps(kept, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+        shared.save(sg.CONFIG, kept)
     repos = "".join(f"\n  repo {name}: {'on' if used else 'off'}" for name, used in kept.get("repos", {}).items())
     return f"{title}{repos}\n1. Edit it: repos on or off, dashboard, opencode.\n2. Type /skillgraph scan to read the repo and set it up."
 
@@ -88,7 +84,7 @@ def set_up() -> list[str]:
     """Give each repo inside this one its own ledger and routing rows, so what is learned there is kept there."""
     done = []
     for name in sg.OWN_GIT:
-        fresh = {"mistakes.md": MISTAKES, "curated.json": ROWS}
+        fresh = {"mistakes.md": MISTAKES, "curated.json": ROWS, ".gitattributes": shared.ATTRIBUTES}
         missing = {file: text for file, text in fresh.items() if not sg.data_file(name, file).is_file()}
         for file, text in missing.items():
             path = sg.data_file(name, file)
@@ -121,7 +117,7 @@ def changes(old: dict, new: dict) -> list[str]:
     for name, head in new["commits"].items():
         before = old.get("commits", {}).get(name)
         if before and before != head:
-            count = git(folders[name], "rev-list", "--count", f"{before}..{head}")
+            count = shared.git(folders[name], "rev-list", "--count", f"{before}..{head}").strip()
             out.append(f"{name}: {count} new commits" if count not in {"", "0"} else f"{name}: now at another commit")
     return out
 

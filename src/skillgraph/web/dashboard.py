@@ -26,7 +26,7 @@ ORIGINS = {
     "repo": "this repo's own",
     "home": "from your home folder",
 }
-KINDS = {"mistake": "your correction", "command": "command fix", "lesson": "lesson", "problem": "known problem"}
+KINDS = {"mistake": "correction", "command": "command fix", "lesson": "lesson", "problem": "known problem"}
 VERDICTS = {"": "open", "approved": "to fix", "deferred": "later", "rejected": "not a problem"}
 SHOWN = 200
 SCRIPTS = ("echarts.common.min.js", "charts.js")  # Apache ECharts 6.1.0, Apache License 2.0
@@ -267,6 +267,12 @@ def overview(state: dict, go):
     )
 
 
+def effect(rule: dict) -> str:
+    if rule.get("block"):
+        return f"refuses, approved by {rule['approved_by']}" if rule.get("approved_by") else "refuses"
+    return "reminds; waits for /skillgraph approve" if rule.get("waits") else "reminds"
+
+
 def mistakes(state: dict, wanted: str, ui):
     rows = []
     for m in matching(state["mistakes"], wanted):
@@ -306,6 +312,7 @@ def mistakes(state: dict, wanted: str, ui):
         rows.append(
             [
                 m["date"],
+                m.get("by", ""),
                 KINDS[m["kind"]],
                 what,
                 m["rule"],
@@ -315,6 +322,7 @@ def mistakes(state: dict, wanted: str, ui):
         )
     heads = [
         ("Date", "fit"),
+        ("Who", "fit"),
         ("Kind", "fit"),
         ("What went wrong", ""),
         ("Rule for next time", ""),
@@ -326,7 +334,7 @@ def mistakes(state: dict, wanted: str, ui):
             r.get("id", ""),
             html.code(r.get("when", "")),
             r.get("say", ""),
-            "refuses" if r.get("block") else "reminds; waits for /skillgraph approve" if r.get("waits") else "reminds",
+            effect(r),
         ]
         for r in state["rules"]
     ]
@@ -471,6 +479,7 @@ def skills(state: dict, wanted: str, ui):
             html.button({"class_name": "link", "on_click": ui.choose(s["name"])}, s["name"]),
             ORIGINS[s["origin"]],
             s["added"],
+            s.get("by", ""),
             f"{s['worked']}",
             f"{s['passed_over']}",
             html.span({"class_name": "bad" if s["size"] > 15_000 else ""}, f"{s['size']:,}"),
@@ -482,6 +491,7 @@ def skills(state: dict, wanted: str, ui):
         ("Skill", ""),
         ("From", "fit"),
         ("Added", "fit"),
+        ("By", "fit"),
         ("Worked", "num"),
         ("Passed over", "num"),
         ("Characters", "num"),
@@ -612,8 +622,8 @@ def history(state: dict, rows: list[dict]):
         "comment": "comment resolved",
     }
     return table(
-        [("Date", "fit"), ("What", "fit"), ("", "")],
-        [[r["date"], names.get(r["kind"], r["kind"]), r["what"]] for r in rows],
+        [("Date", "fit"), ("Who", "fit"), ("What", "fit"), ("", "")],
+        [[r["date"], r.get("by", ""), names.get(r["kind"], r["kind"]), r["what"]] for r in rows],
         "Nothing recorded yet.",
     )
 
