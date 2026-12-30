@@ -840,6 +840,8 @@ def findings(graph: dict) -> list[dict]:
         if target := pointer_target(page):
             out.append(f"broken pointer to {target}: {skill['file']}")
         for number, line in enumerate(skill["body"].splitlines(), 1):
+            if re.search(r"\bif\b.*\bexists\b", line, re.I):
+                continue  # the skill itself says the file may be absent
             for path in re.findall(r"`((?:tools|scripts|deploy|reference|\.claude|\.agents)/[\w./-]+\.(?:py|ps1|sh|md|json))\b", line):
                 if not (ROOT / path).exists() and not (page.parent / path).exists():
                     out.append(f"dead path {path}: {skill['file']}:{number}")
@@ -862,7 +864,8 @@ def findings(graph: dict) -> list[dict]:
     out += checks.contradictions(own)
     out += checks.unstated_rules(graph["lessons"], own)
     out += checks.similar_pairs(own)
-    out += checks.orphan_scripts(own, [read(p) for p in DOC_DIRS for p in p.rglob("*.md")])
+    pages = [p for s in own.values() for p in (ROOT / s["file"]).parent.rglob("*.md") if not {".venv", "node_modules"} & set(p.parts)]
+    out += checks.orphan_scripts(own, [read(p) for p in [*pages, *(p for folder in DOC_DIRS for p in folder.rglob("*.md"))]])
     if unrouted:
         # One line, not one per skill: on a repo with no rows yet that buried every real finding.
         more = f" and {len(unrouted) - 8} more" if len(unrouted) > 8 else ""

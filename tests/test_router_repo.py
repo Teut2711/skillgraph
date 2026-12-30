@@ -327,3 +327,14 @@ def test_a_file_as_new_as_the_index_rebuilds_it(repo: Path) -> None:
     same = (data / "graph.json").stat().st_mtime_ns
     os.utime(data / "mistakes.md", ns=(same, same))
     assert "lock file" in sg(repo, "brief", "export the invoices twice").stdout
+
+
+def test_doctor_reads_all_pages_of_a_skill(repo: Path) -> None:
+    folder = repo / ".claude" / "skills" / "reels"
+    write(folder / "SKILL.md", page("reels", "Cut reels", "See the crew.\n\nIf `tools/extra.md` exists, read it."))
+    write(folder / "crew" / "editor.md", "Run place_clip to set a clip.\n")
+    write(folder / "scripts" / "place_clip.py", "print(1)\n")
+    write(folder / "scripts" / "forgotten.py", "print(1)\n")
+    found = sg(repo, "doctor").stdout
+    assert "scripts/forgotten.py" in found
+    assert "place_clip" not in found and "tools/extra.md" not in found

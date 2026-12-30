@@ -48,9 +48,14 @@ def contradictions(skills: dict) -> list[str]:
 
 def unstated(lessons: list[dict], skills: dict) -> list[dict]:
     """A recorded rule that no skill says is a mistake waiting to happen again."""
-    paragraphs = [set(words(p)) for skill in skills.values() for p in re.split(r"\n\s*\n", skill["body"])]
+    texts = [text for s in skills.values() for text in (s["body"], *(page["text"] for page in s.get("pages", [])))]
+    paragraphs = [set(words(p)) for text in texts for p in re.split(r"\n\s*\n", text)]
+    # A lesson kept in a skill's own pages is already where that skill's readers look; skillgraph's list is not.
+    homes = tuple(f"{Path(s['file']).parent.as_posix()}/" for name, s in skills.items() if name != "skillgraph")
     out = []
     for lesson in lessons:
+        if lesson["where"].startswith(homes):
+            continue
         rule = set(words(lesson["text"].partition("Rule:")[2]))
         if len(rule) >= 3 and max((len(rule & p) / len(rule) for p in paragraphs), default=0) < STATED:
             out.append(lesson)
