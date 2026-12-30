@@ -179,15 +179,31 @@ pip install -e ".[dev]"
 
 ## Quickstart
 
+Run it in the folder you work in; it finds the rest.
+
 ```bash
-skillgraph init my.skill                        # scaffold a new .skill project
-skillgraph scan my.skill                        # build graph.nodes.jsonl / graph.edges.jsonl
-skillgraph check my.skill                       # lint rules (broken refs, orphans, cycles, staleness)
-skillgraph report my.skill                      # health score
-skillgraph query my.skill "rollback migration"
-skillgraph explain my.skill skill.migration
-skillgraph context my.skill "how do I revert a failed migration" --budget 1500
-skillgraph up my.skill --port 8000              # scan + serve the UI in one shot
+cd your-project
+skillgraph scan                        # what changed since last time: repos, skills, mistakes, problems
+skillgraph dashboard                   # the same in the browser
+```
+
+This needs the agent router installed in the project (see above). In Claude Code, `/skillgraph scan` and
+`/skillgraph dashboard` do the same without using tokens.
+
+### One skill folder
+
+To build and search the graph of a single skill folder, run these inside it, or name it as the first argument
+(`skillgraph scan path/to/folder`).
+
+```bash
+skillgraph init                        # scaffold a new skill folder here
+skillgraph scan                        # build graph.nodes.jsonl / graph.edges.jsonl
+skillgraph check                       # lint rules (broken refs, orphans, cycles, staleness)
+skillgraph report                      # health score
+skillgraph query "rollback migration"
+skillgraph explain skill.migration
+skillgraph context "how do I revert a failed migration" --budget 1500
+skillgraph up --port 8000              # scan + serve the UI in one shot
 ```
 
 `skillgraph --help` lists all commands: `init, scan, check, report, query, explain, context, serve, up, dashboard`.
@@ -195,8 +211,8 @@ skillgraph up my.skill --port 8000              # scan + serve the UI in one sho
 ## Web UI (FastAPI + ReactPy)
 
 ```bash
-skillgraph serve my.skill --port 8000     # serve an existing index
-skillgraph up my.skill --port 8000        # rebuild the index, then serve
+skillgraph serve --port 8000     # serve an existing index
+skillgraph up --port 8000        # rebuild the index, then serve
 # open http://127.0.0.1:8000
 ```
 
