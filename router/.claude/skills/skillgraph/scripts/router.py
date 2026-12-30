@@ -18,7 +18,10 @@ WEIGHTS = {"examples": 5.0, "name": 3.0, "description": 2.0, "headings": 1.0, "s
 SATURATION = 1.4    # BM25 k1: how quickly repeats of a word stop counting
 LENGTH_NORM = 0.55  # BM25 b: how much long skills are discounted
 EXAMPLE_PRIOR = 0.3
-OUTCOME_LIMIT = 1.5
+OUTCOME_LIMIT = 3.0
+ALIKE = 2             # words two requests must share; on one shared word, rewards sent held-out prompts astray
+DOUBT = 0.2
+DETOUR = 0.5         # a skill passed over is weaker evidence than a skill used
 SHARPNESS = 1.0
 
 
@@ -37,7 +40,8 @@ def words(text: str) -> Counter:
 def fields(name: str, skill: dict) -> dict[str, str]:
     return {"examples": " ".join(skill["tasks"]), "name": name.replace("-", " "), "description": skill["description"],
             "headings": " ".join(s["heading"] for s in skill["sections"]),
-            "scripts": " ".join(s["path"] for s in skill["scripts"]), "body": skill["body"]}
+            "scripts": " ".join(s["path"] for s in skill["scripts"]), # Text moved to reference/ is still what the skill is about.
+            "body": " ".join([skill["body"], *(p["text"] for p in skill.get("pages", []))])}
 
 
 class Router:
@@ -68,12 +72,21 @@ class Router:
         return scores
 
     def outcome(self, name: str, asked: set[str]) -> float:
-        """Past results for this skill, counted only as far as the old request resembles the new one."""
-        total = 0.0
+        """What rewards say about this skill for requests like this one: the mean of a Beta posterior, centred on 0.
+
+        Each past result counts by how alike the requests are. DOUBT is the weight of the prior: with little evidence
+        the answer stays near 0, and repeats approach the limit instead of adding up without end.
+        """
+        won = lost = 0.0
         for row in self.outcomes:
-            if row["skill"] == name and (seen := set(row["words"])):
-                total += row["value"] * len(asked & seen) / len(asked | seen)
-        return max(-OUTCOME_LIMIT, min(OUTCOME_LIMIT, total))
+            seen = set(row["words"])
+            if row["skill"] == name and len(asked & seen) >= ALIKE:
+                weight = abs(row["value"]) * len(asked & seen) / len(asked | seen)
+                if row["value"] > 0:
+                    won += weight
+                else:
+                    lost += DETOUR * weight
+        return OUTCOME_LIMIT * (won - lost) / (won + lost + DOUBT)
 
     def rank(self, query: str) -> dict[str, float]:
         """Every skill with its share of belief, best first."""

@@ -5,9 +5,13 @@ description: "Route a task to the right skill, section and past mistake; learn f
 
 # skillgraph
 
+A small set of skills and scripts that creates and manages more skills over time, from recorded mistakes, rewards and
+repeated work, so the user does not have to correct the same thing twice.
+
 `python` means the repo's venv interpreter if it has one (here `.venv/Scripts/python.exe`).
 
-Generic, stdlib only. Into another repo: `sg.py install <repo>`. Project facts live in `config.yaml` (where skills, docs and ledgers are),
+Generic. `install.sh` gives it its own environment (`.venv` beside this file, made with `uv`; needed only for
+`config.yaml`). The engine is otherwise standard library only. Into another repo: `sg.py install <repo>`. Project facts live in `config.yaml` (where skills, docs and ledgers are),
 `curated.json` (words people use for each skill, plus held-out test prompts) and `mistakes.md`.
 
 `SG="python .claude/skills/skillgraph/scripts/sg.py"`
@@ -27,3 +31,21 @@ opencode (set in `config.yaml`) only summarizes and answers general questions: `
 injects a two-line gist; `$SG ask "<question>"` for general information.
 
 A recorded mistake that a script can check should become that check, not stay a note.
+
+## Learning at each stop
+
+The Stop hook asks for one thing at a time, once: record a mistake the user corrected, write a skill for a command
+repeated over several sessions, or slim an oversize skill that was loaded. Skills grow from evidence, a little at a
+time.
+
+## Token report
+
+`$SG usage --days 7` when the user asks where tokens go: totals by kind and day, heaviest sessions, what loads every
+session, tool output, skills loaded, and what to change. Saved to `USAGE.md`, local only. The Stop hook
+refreshes it once a day in the background, and tells the user once when a session sends over 150,000 tokens per call.
+
+## Rules at tool time
+
+`$SG learn "<what went wrong>" "<what to do>" --when "<regex>"` adds a row to `rules.json` and the PreToolUse hook.
+When a tool call's input matches, the rule is injected once per session; with `--block` the call is refused every
+time. Writing hooks and plugins of your own: skill `hook-plugin`.

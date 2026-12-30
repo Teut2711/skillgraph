@@ -26,9 +26,11 @@ CST/AST (per file, real parser)  ->  skill tree (merged, stable IDs)  ->  graph 
 
 ![skillgraph](assets/router.svg)
 
-**Your coding agent reads the right page before it acts, and stops repeating the same mistake.** A second, standalone
-part of this repo: on every prompt it names the skill, section and past mistake worth reading. Python 3.12+ standard
-library only. From your repo root:
+**A small set of skills and scripts that creates and manages more skills over time**, from recorded mistakes, rewards and
+repeated work, so you do not correct your agent twice for the same thing. A second, standalone part of this repo: on every prompt it names the skill, section and past mistake worth reading. **The installer sets up what it needs**: it installs
+[uv](https://docs.astral.sh/uv/) for your user if missing, creates `.claude/skills/skillgraph/.venv` (Python 3.12, PyYAML)
+and adds the base skills (`skillgraph`, `skill-doctor`, `skill-architect`, `tool-smith`, `hook-plugin`), their scripts,
+and the hooks. Your repo's own environment is not touched. From your repo root:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Teut2711/skillgraph/master/router/install.sh | bash
@@ -57,12 +59,39 @@ flowchart LR
 | `review --all` | finds wrong turns in past sessions: rewards the skill actually used, learns command fixes, lists your pushback (also runs at session end) |
 | `tools` | studies local agent transcripts: scripts that want a CLI, failing and retyped commands, trend |
 | `new <name> "<what>" "<asked as>"` | scaffolds a project tool |
+| `usage --days 7` | token report: by kind, day and session, what loads every time, what to change |
 | `doctor`, `eval` | routing health and accuracy on your own prompts |
 
 On first run it maps the repo (folders, languages, CLIs, READMEs) into `skill-doctor/REPO.md`, and each session end
 rewrites it with what was learned. That file and the logs are gitignored.
 
-Companion skills: `skill-architect` (bloat), `skill-doctor` (wrong or stale text), `tool-smith` (CLI tools).
+**What it ships, and what grows.** The install brings a small base, and everything else is built on it from your own work:
+
+| Ships | Grows in your repo |
+|---|---|
+| `.claude/`: hooks, five base skills and their scripts | new skills, asked for at a stop when work repeats |
+| `.opencode/`: a plugin that injects the brief, with `brief` and `reward` tools | `mistakes.md`, `rules.json`, rewards, routing rows |
+| `install.sh`: `uv` and a private Python environment | `REPO.md`, what it has understood of the project |
+
+**Context is injected at two moments.** On a prompt: the brief (skill, section, related skills, past mistakes). On a
+tool call: rules from `rules.json`, told once per session or, with `"block": true`, refused. `sg.py learn "<what went
+wrong>" "<what to do>" --when "<regex>"` turns a mistake into such a rule. opencode gets the first moment.
+
+**Skills form a graph.** Edges come from shared notes, scripts, words and explicit links; activation spreads from
+the matched skills, so the brief also names neighbours and says why. It suggests the skill's scripts and notes that fit,
+and marks scripts that change things as "ask first". `doctor` cross-checks skills (contradictions, one script run two
+ways, rules no skill states, orphan scripts) and remembers your verdicts; `skill-architect purge` slims oversize skills.
+
+**Skills grow progressively.** At each stop it asks for at most one thing, once: record a mistake you corrected, write a
+skill for work repeated across sessions that no skill explains, or slim an oversize skill that was just loaded. It also
+refreshes the token report daily and warns you once when a session's context grows heavy. Rewards
+from each session (which skill was really used) tune later routing.
+
+Skills are found in nested folders too; a short pointer page is followed to the page it names. Installing never
+overwrites a repo's own skill of the same name. `doctor` also flags skills a runtime would silently skip, broken
+pointers and scripts that do not parse.
+
+Companion skills: `hook-plugin` (writing hooks and plugins), `skill-architect` (bloat), `skill-doctor` (wrong or stale text), `tool-smith` (CLI tools).
 A cheap model can do the reading: [opencode](https://opencode.ai) summarizes each skill once, and the brief injects
 that two-line gist. Off until `config.yaml` turns it on . Only the skills you list are ever sent.
 

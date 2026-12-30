@@ -1,0 +1,208 @@
+"""The agent router on a repo with nested skills, pointer stubs and its own skill-doctor."""
+
+import json
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+ENGINE = Path(__file__).parents[1] / "router" / ".claude" / "skills" / "skillgraph" / "scripts" / "sg.py"
+
+
+def write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def page(name: str, description: str, body: str) -> str:
+    return f'---\nname: {name}\ndescription: "{description}"\n---\n\n{body}\n'
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    real = tmp_path / ".agents" / "skills"
+    write(
+        real / "billing" / "invoice-export" / "SKILL.md",
+        page("billing-invoice-export", "Export invoices to CSV", "## Export steps\n\nSee `ledger-sync`."),
+    )
+    write(real / "ledger-sync" / "SKILL.md", page("ledger-sync", "Sync the ledger", "## Sync\n"))
+    write(real / "skill-doctor" / "SKILL.md", page("skill-doctor", "Our own doctor", "## Ours\n"))
+    for name in ("billing-invoice-export", "skill-doctor"):
+        nested = "billing/invoice-export" if name.startswith("billing") else name
+        write(
+            tmp_path / ".claude" / "skills" / name / "SKILL.md",
+            page(name, "stub", f"Pointer. Read `.agents/skills/{nested}/SKILL.md`."),
+        )
+    subprocess.run([sys.executable, str(ENGINE), "install", str(tmp_path)], check=True, capture_output=True)
+    return tmp_path
+
+
+def sg(repo: Path, *args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
+    engine = repo / ".claude" / "skills" / "skillgraph" / "scripts" / "sg.py"
+    return subprocess.run([sys.executable, str(engine), *args], input=stdin, capture_output=True, encoding="utf-8")
+
+
+def test_stub_is_followed_to_the_nested_page(repo: Path) -> None:
+    out = sg(repo, "brief", "billing invoice export").stdout
+    assert ".agents/skills/billing/invoice-export/SKILL.md" in out
+    assert "also  ledger-sync (linked" in out
+
+
+def test_install_keeps_the_repos_own_skill(repo: Path) -> None:
+    assert "Pointer" in (repo / ".claude" / "skills" / "skill-doctor" / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_words_typed_apart_find_the_skill(repo: Path) -> None:
+    assert "skill skillgraph" in sg(repo, "brief", "please repair the skill graph").stdout
+
+
+def test_doctor_names_a_skill_that_will_not_load(repo: Path) -> None:
+    write(repo / ".agents" / "skills" / "bad" / "SKILL.md", "---\nname: bad\ndescription: Use when: broken\n---\n")
+    out = sg(repo, "doctor").stdout
+    assert "may not load" in out
+    assert out.count("no routing rows") == 1
+
+
+def test_rule_is_told_once_and_a_block_every_time(repo: Path) -> None:
+    sg(repo, "learn", "dropped a table", "back it up first", "--when", "drop table")
+    sg(repo, "learn", "pushed by force", "never force push", "--when", "push --force", "--block")
+
+    def call(command: str) -> subprocess.CompletedProcess:
+        event = {"session_id": "s", "tool_name": "Bash", "tool_input": {"command": command}}
+        return sg(repo, "guard", stdin=json.dumps(event))
+
+    assert "back it up first" in call("psql -c 'DROP TABLE x'").stdout
+    assert call("psql -c 'DROP TABLE x'").stdout == ""
+    for _ in range(2):
+        refused = call("git push --force")
+        assert refused.returncode == 2 and "never force push" in refused.stderr
+    assert "PreToolUse" in (repo / ".claude" / "settings.json").read_text(encoding="utf-8")
+
+
+def test_architect_sees_nested_pages_not_stubs(repo: Path) -> None:
+    script = repo / ".claude" / "skills" / "skill-architect" / "scripts" / "architect_skills.py"
+    moved = subprocess.run(
+        [sys.executable, str(script), "split", "billing-invoice-export", "--heading", "Export steps"],
+        capture_output=True,
+        encoding="utf-8",
+    )
+    assert moved.returncode == 0 and "dry run" in moved.stdout
+
+
+def test_guard_leaves_other_tools_alone(repo: Path) -> None:
+    sg(repo, "learn", "forced", "never force push", "--when", "push --force", "--block")
+    event = {"session_id": "s", "tool_name": "Write", "tool_input": {"content": "git push --force"}}
+    assert sg(repo, "guard", stdin=json.dumps(event)).returncode == 0
+
+
+def test_doctor_cross_checks_and_verdicts(repo: Path) -> None:
+    skills = repo / ".agents" / "skills"
+    write(
+        skills / "one" / "SKILL.md", page("one", "First", "Never edit the ledger file.\n\nconda run python tools/x.py")
+    )
+    write(skills / "two" / "SKILL.md", page("two", "Second", "Always edit the ledger file.\n\nuv run tools/x.py"))
+    out = sg(repo, "doctor").stdout
+    assert "but always" in out and "x.py is run 2 ways" in out
+    key = next(line.split()[0] for line in out.splitlines() if "but always" in line)
+    sg(repo, "decide", key, "rejected")
+    assert "but always" not in sg(repo, "doctor").stdout
+
+
+def test_brief_warns_before_a_script_that_changes_things(repo: Path) -> None:
+    write(repo / ".agents" / "skills" / "ledger-sync" / "scripts" / "wipe_ledger.py", '"""Delete ledger rows."""\n')
+    out = sg(repo, "brief", "sync the ledger then wipe ledger rows").stdout
+    assert "ask first, it changes things" in out
+
+
+def test_purge_moves_reference_but_keeps_rules(repo: Path) -> None:
+    big = (
+        "## MUST FOLLOW\n" + "keep me\n" * 900 + "## Field notes\n[doc][d]\n" + "detail\n" * 2000 + "\n[d]: http://x\n"
+    )
+    target = repo / ".agents" / "skills" / "big" / "SKILL.md"
+    write(target, page("big", "Big one", big))
+    script = repo / ".claude" / "skills" / "skill-architect" / "scripts" / "architect_skills.py"
+    subprocess.run([sys.executable, str(script), "purge", "--apply"], check=True, capture_output=True)
+    left = target.read_text(encoding="utf-8")
+    assert "keep me" in left and "detail\ndetail" not in left
+    assert "reference/field-notes.md" in sg(repo, "brief", "big field notes detail").stdout
+    assert "[d]: http://x" in (target.parent / "reference" / "field-notes.md").read_text(encoding="utf-8")
+
+
+def test_stop_asks_once_for_a_correction_then_stays_quiet(repo: Path, tmp_path: Path) -> None:
+    transcript = tmp_path / "session1.jsonl"
+    rows = [
+        {"type": "user", "message": {"content": text}}
+        for text in ("export the invoices", "try again, wifi is back", "no, that is wrong")
+    ]
+    transcript.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    event = json.dumps({"transcript_path": str(transcript)})
+    first = json.loads(sg(repo, "stop", stdin=event).stdout)
+    assert first["decision"] == "block" and "that is wrong" in first["reason"] and "wifi" not in first["reason"]
+    assert sg(repo, "stop", stdin=event).stdout == ""
+
+
+def test_stop_asks_for_a_skill_after_repeats_over_sessions(repo: Path, tmp_path: Path) -> None:
+    reasons = []
+    for session in ("a", "b", "c"):
+        transcript = tmp_path / f"{session}.jsonl"
+        calls = [
+            {"type": "tool_use", "id": str(i), "name": "Bash", "input": {"command": "make ledger-report all"}}
+            for i in range(3)
+        ]
+        rows = [
+            {"type": "user", "message": {"content": "report"}},
+            {"type": "assistant", "message": {"content": calls}},
+        ]
+        transcript.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        reasons.append(sg(repo, "stop", stdin=json.dumps({"transcript_path": str(transcript)})).stdout)
+    assert reasons[:2] == ["", ""] and "make ledger-report" in reasons[2]
+
+
+def test_usage_counts_each_reply_once(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("HOME", str(home))
+    folder = home / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(repo.resolve()))
+    now = datetime.now(timezone.utc).isoformat()
+    row = {
+        "type": "assistant",
+        "timestamp": now,
+        "message": {
+            "id": "m1",
+            "content": [{"type": "text", "text": "ok"}],
+            "usage": {"input_tokens": 100, "output_tokens": 23},
+        },
+    }
+    write(folder / "s.jsonl", (json.dumps(row) + "\n") * 3)
+    out = sg(repo, "usage").stdout
+    assert "**123 tokens** in 1 model calls, 1 sessions" in out
+
+
+def test_stop_warns_the_user_once_about_a_heavy_session(repo: Path, tmp_path: Path) -> None:
+    transcript = tmp_path / "big.jsonl"
+    rows = [
+        {"type": "user", "message": {"content": "export the invoices"}},
+        {"type": "assistant", "message": {"id": "m", "content": [], "usage": {"cache_read_input_tokens": 200_000}}},
+    ]
+    transcript.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    event = json.dumps({"transcript_path": str(transcript)})
+    said = json.loads(sg(repo, "stop", stdin=event).stdout)
+    assert "200,000 tokens" in said["systemMessage"] and "decision" not in said
+    assert sg(repo, "stop", stdin=event).stdout == ""
+    assert (repo / ".claude" / "skills" / "skillgraph" / "USAGE.md").exists()
+
+
+def test_rewards_turn_a_route_around(repo: Path) -> None:
+    ask = "square up yesterday"
+    assert "skill ledger-sync" not in sg(repo, "brief", ask).stdout
+    router = [
+        sys.executable,
+        "-c",
+        "import sg, router; print(next(iter(router.Router(sg.load()).rank('" + ask + "'))))",
+    ]
+    here = repo / ".claude" / "skills" / "skillgraph" / "scripts"
+    sg(repo, "reward", ask, "ledger-sync", "1")
+    assert subprocess.run(router, cwd=here, capture_output=True, encoding="utf-8").stdout.strip() == "ledger-sync"

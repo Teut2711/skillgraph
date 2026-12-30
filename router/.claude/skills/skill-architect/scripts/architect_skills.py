@@ -2,6 +2,8 @@
 
     architect_skills.py report                                  sizes, long descriptions, largest sections
     architect_skills.py dupes                                   paragraphs repeated across skills
+    architect_skills.py concerns                                skills full of dated incident detail
+    architect_skills.py purge [--apply]                         move big reference sections of oversize skills out
     architect_skills.py split <skill> --heading "..." [--apply] move a section to reference/ (dry run without --apply)
 """
 from __future__ import annotations
@@ -12,14 +14,18 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-BASE = Path(__file__).resolve().parents[4]
-ROOTS = [BASE / ".claude" / "skills", BASE / ".agents" / "skills"]
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skillgraph" / "scripts"))
+from sg import skill_dirs  # noqa: E402  (one definition of where skills are)
+
 BIG_FILE = 15_000
 BIG_DESCRIPTION = 400
+# Sections an agent must always have in front of it are never moved by purge.
+KEEP = re.compile(r"must|first|every time|gotcha|pitfall|mistake|important|required|rule|safety|gate|approv|delete|workflow|checklist|never|before|warning|loop", re.I)
+DEFINITION = re.compile(r"^ {0,3}\[([^\]\n]+)\]:\s*\S+.*$", re.M)
 
 
-def skill_pages() -> list[Path]:
-    return sorted(path for folder in ROOTS for path in folder.glob("*/SKILL.md"))
+def skill_pages() -> dict[str, Path]:
+    return {name: folder / "SKILL.md" for name, folder in sorted(skill_dirs().items())}
 
 
 def text_of(path: Path) -> str:
@@ -52,16 +58,16 @@ def sections_of(text: str) -> list[tuple[str, int, int]]:
 
 
 def report() -> None:
-    files = {path: text_of(path) for path in skill_pages()}
+    files = {(name, path): text_of(path) for name, path in skill_pages().items()}
     print(f"{len(files)} skills, {sum(map(len, files.values())):,} characters of SKILL.md\n")
-    for path, text in sorted(files.items(), key=lambda item: -len(item[1]))[:15]:
-        print(f"{len(text):>8,}  {path.parent.name}")
+    for (name, _), text in sorted(files.items(), key=lambda item: -len(item[1]))[:15]:
+        print(f"{len(text):>8,}  {name}")
         if len(text) > BIG_FILE:
             lines = text.split("\n")
             sized = sorted(((len("\n".join(lines[a:b])), title) for title, a, b in sections_of(text)), reverse=True)
             for size, title in sized[:3]:
                 print(f"          {size:>7,}  {title}")
-    wordy = [(len(listed_blurb(text)), path.parent.name) for path, text in files.items()]
+    wordy = [(len(listed_blurb(text)), name) for (name, _), text in files.items()]
     wordy = sorted(((n, name) for n, name in wordy if n > BIG_DESCRIPTION), reverse=True)
     print(f"\n{len(wordy)} descriptions over {BIG_DESCRIPTION} characters (every prompt pays for these)")
     for size, name in wordy:
@@ -70,11 +76,11 @@ def report() -> None:
 
 def dupes() -> None:
     seen: dict[str, set[str]] = defaultdict(set)
-    for path in skill_pages():
+    for name, path in skill_pages().items():
         for block in re.split(r"\n\s*\n", text_of(path)):
             flat = " ".join(block.split())
             if len(flat) >= 200 and not flat.startswith("|"):
-                seen[flat.lower()].add(path.parent.name)
+                seen[flat.lower()].add(name)
     shared = sorted((item for item in seen.items() if len(item[1]) > 1), key=lambda item: -len(item[0]))
     for block, owners in shared:
         print(f"{', '.join(sorted(owners))}\n    {block[:110]}")
@@ -87,10 +93,9 @@ def one_level_down(body: str) -> str:
 
 
 def split(name: str, heading: str, apply: bool) -> None:
-    matches = [path for path in skill_pages() if path.parent.name == name]
-    if len(matches) != 1:
-        sys.exit(f"{len(matches)} skills named {name}")
-    path = matches[0]
+    path = skill_pages().get(name)
+    if not path:
+        sys.exit(f"no skill named {name}")
     raw = path.read_bytes()
     newline = "\r\n" if b"\r\n" in raw else "\n"
     text = raw.decode("utf-8-sig").replace("\r\n", "\n")
@@ -99,7 +104,11 @@ def split(name: str, heading: str, apply: bool) -> None:
         sys.exit(f"{len(found)} sections called {heading!r}; have: {[s[0] for s in sections_of(text)]}")
     _, start, end = found[0]
     lines = text.split("\n")
-    body = one_level_down("\n".join(lines[start:end]).rstrip()) + "\n"
+    section = "\n".join(lines[start:end]).rstrip()
+    # [text][label] needs its definition in the new file too.
+    wanted = [m.group(0) for m in DEFINITION.finditer(text)
+              if f"[{m.group(1)}]".lower() in section.lower() and m.group(0) not in section]
+    body = one_level_down("\n".join([section, *([""] if wanted else []), *wanted])) + "\n"
     slug = re.sub(r"[^a-z0-9]+", "-", heading.lower()).strip("-")[:60] or "section"
     target = path.parent / "reference" / f"{slug}.md"
     if target.exists():
@@ -118,12 +127,46 @@ def split(name: str, heading: str, apply: bool) -> None:
     path.write_text(rest, encoding="utf-8", newline=newline)
 
 
+def purge(apply: bool) -> None:
+    """Oversize skills: move their largest movable sections to reference/ until they fit."""
+    for name, path in skill_pages().items():
+        left = len(text_of(path))
+        if left <= BIG_FILE:
+            continue
+        lines = text_of(path).split("\n")
+        titles = [title for title, _, _ in sections_of(text_of(path))]
+        movable = sorted(((len("\n".join(lines[a:b])), title) for title, a, b in sections_of(text_of(path))
+                          if not KEEP.search(title) and titles.count(title) == 1), reverse=True)
+        moved: list[tuple[int, int]] = []
+        for size, title in movable:
+            if left <= BIG_FILE or size < 1000:
+                break
+            start, end = next((a, b) for t, a, b in sections_of("\n".join(lines)) if t == title)
+            if any(start < b and end > a for a, b in moved):
+                continue  # inside, or holding, one already picked
+            moved.append((start, end))
+            left -= size
+            split(name, title, apply)
+        if left > BIG_FILE:
+            print(f"{name}: still {left:,} characters; the rest is rules and workflow, edit by hand with the user")
+
+
+def concerns() -> None:
+    """A skill that tells one incident's story belongs partly in a note: dated lines are the sign."""
+    for name, path in skill_pages().items():
+        dated = [n for n, line in enumerate(text_of(path).split("\n"), 1) if re.search(r"\b20\d\d-\d\d-\d\d\b", line)]
+        if len(dated) >= 3:
+            print(f"{len(dated):>4} dated lines  {name}  (first at line {dated[0]})")
+
+
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("report")
     commands.add_parser("dupes")
+    commands.add_parser("concerns")
+    commands.add_parser("purge").add_argument("--apply", action="store_true")
     move = commands.add_parser("split")
     move.add_argument("skill")
     move.add_argument("--heading", required=True)
@@ -133,6 +176,10 @@ def main() -> None:
         report()
     elif args.command == "dupes":
         dupes()
+    elif args.command == "concerns":
+        concerns()
+    elif args.command == "purge":
+        purge(args.apply)
     else:
         split(args.skill, args.heading, args.apply)
 

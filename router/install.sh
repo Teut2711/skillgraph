@@ -5,27 +5,51 @@ set -euo pipefail
 
 base="${SKILLGRAPH_URL:-https://raw.githubusercontent.com/Teut2711/skillgraph/master/router}"
 target="${1:-.}"
+# The engine runs in its own environment, so the repo needs no Python of its own and its packages are left alone.
+# uv is installed for this user if missing (official installer, https://docs.astral.sh/uv/).
+export PATH="$HOME/.local/bin:$PATH"
+if ! command -v uv >/dev/null 2>&1; then
+    echo "uv not found: installing it from https://astral.sh/uv"
+    case "$(uname -s)" in
+        MINGW* | MSYS* | CYGWIN*) powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex" ;;
+        *) curl -LsSf https://astral.sh/uv/install.sh | sh ;;
+    esac
+fi
+venv="$target/.claude/skills/skillgraph/.venv"
 python=""
-for name in python3 python; do
-    # Windows ships a "python3" stub that only opens the Store: run it before trusting it.
-    if "$name" -c "import sys; sys.exit(sys.version_info < (3, 12))" >/dev/null 2>&1; then python="$name"; break; fi
+for inside in Scripts/python.exe bin/python; do
+    [ -x "$venv/$inside" ] && python="$venv/$inside"
 done
-[ -n "$python" ] || { echo "Python 3.12+ is needed" >&2; exit 1; }
+if [ -z "$python" ]; then
+    echo "creating $venv"
+    uv venv --quiet --python 3.12 "$venv"
+    python="$venv/bin/python"
+    [ -x "$python" ] || python="$venv/Scripts/python.exe"
+fi
+uv pip install --quiet --python "$python" pyyaml
 
+# Download beside the repo, then let sg.py copy: it knows which of the repo's own skills to leave alone.
+stage="$(mktemp -d)"
+trap 'rm -rf "$stage"' EXIT
 for file in \
     .claude/skills/skillgraph/SKILL.md \
     .claude/skills/skillgraph/.gitignore \
     .claude/skills/skillgraph/scripts/sg.py \
     .claude/skills/skillgraph/scripts/router.py \
+    .claude/skills/skillgraph/scripts/graph.py \
+    .claude/skills/skillgraph/scripts/checks.py \
+    .claude/skills/skillgraph/scripts/stop.py \
+    .claude/skills/skillgraph/scripts/usage.py \
     .claude/skills/skill-architect/SKILL.md \
     .claude/skills/skill-architect/scripts/architect_skills.py \
     .claude/skills/skill-doctor/SKILL.md \
     .claude/skills/skill-doctor/.gitignore \
     .claude/skills/tool-smith/SKILL.md \
+    .claude/skills/hook-plugin/SKILL.md \
     .opencode/plugins/skillgraph/index.ts; do
-    mkdir -p "$target/$(dirname "$file")"
-    curl -fsSL "$base/$file" -o "$target/$file"
+    mkdir -p "$stage/$(dirname "$file")"
+    curl -fsSL "$base/$file" -o "$stage/$file"
 done
 
-# The files are in place; this adds the hook.
-"$python" "$target/.claude/skills/skillgraph/scripts/sg.py" install "$target"
+# Copies the files into the repo and adds the hooks.
+"$python" "$stage/.claude/skills/skillgraph/scripts/sg.py" install "$target"

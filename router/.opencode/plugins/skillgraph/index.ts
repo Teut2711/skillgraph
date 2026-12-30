@@ -1,6 +1,6 @@
 /**
- * Gives opencode a `skillgraph.brief` tool: ask it what to read before starting a task.
- * The tool runs the same `sg.py brief` command as the Claude Code hook, minus Claude's private memory.
+ * Injects the brief for each prompt into opencode's system context, and offers it as a `skillgraph.brief` tool.
+ * Both run the same `sg.py brief` command as the Claude Code hook, minus Claude's private memory.
  */
 import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
@@ -38,10 +38,27 @@ export default {
           timeout: 60_000,
           windowsHide: true,
         })
-        return { content: stdout.trim() }
+        return { content: stdout.trim(), ok: true }
       } catch (failure: any) {
-        return { content: `skillgraph could not run: ${failure.stderr || failure.message}` }
+        return { content: `skillgraph could not run: ${failure.stderr || failure.message}`, ok: false }
       }
+    }
+
+    // Context injection, the opencode side of the UserPromptSubmit hook: brief on each prompt, add it to each call.
+    if (ctx.session?.hook) {
+      const briefs = new Map<string, string>()
+      await ctx.session.hook("prompt", async (event: any) => {
+        const task = String(event?.prompt?.text ?? "").trim()
+        briefs.delete(event.sessionID)
+        if (task.startsWith("/") || task.split(/\s+/).length < 3) return
+        const { content, ok } = await ask({ task: task.slice(0, 600) })
+        // Never inject our own failure; doc and past-mistake lines still count when no skill matched.
+        if (ok && content !== "skill: no match, search normally") briefs.set(event.sessionID, content.slice(0, 4000))
+      })
+      await ctx.session.hook("context", (event: any) => {
+        const brief = briefs.get(event.sessionID)
+        if (brief) event.system.push({ type: "text", text: `skillgraph (open only what is named here):\n${brief}` })
+      })
     }
 
     await ctx.tool.transform((tools: any) => {
@@ -56,7 +73,26 @@ export default {
           additionalProperties: false,
           properties: { task: { type: "string", description: "The request, worded as it was given" } },
         },
-        execute: ask,
+        execute: async (input: { task: string }) => ({ content: (await ask(input)).content }),
+      })
+      tools.add({
+        name: "reward",
+        description: "After using a skill: score 1 if the route helped, -1 if it was a detour. Later briefs learn it.",
+        options: { namespace: "skillgraph", codemode: true },
+        input: {
+          type: "object",
+          required: ["task", "skill", "score"],
+          additionalProperties: false,
+          properties: { task: { type: "string" }, skill: { type: "string" }, score: { type: "integer", enum: [1, -1] } },
+        },
+        execute: async (input: { task: string; skill: string; score: number }) => {
+          try {
+            await launch(interpreter(repo), [ENGINE, "reward", input.task, input.skill, String(input.score)], { cwd: repo })
+            return { content: "recorded" }
+          } catch (failure: any) {
+            return { content: `not recorded: ${failure.stderr || failure.message}` }
+          }
+        },
       })
     })
   },
