@@ -1,4 +1,4 @@
-"""`/skillgraph dashboard` typed in the chat: start or stop the dashboard from the prompt hook, with no model call."""
+"""`/skillgraph dashboard` and `/skillgraph scan` typed in the chat: answered by the prompt hook, with no model call."""
 from __future__ import annotations
 
 import importlib.util
@@ -15,7 +15,7 @@ from pathlib import Path
 
 import sg
 
-ASKED = r"\s*/skillgraph\s+dashboard(?:\s+(stop))?\s*$"
+ASKED = r"\s*/skillgraph\s+(dashboard(?:\s+stop)?|scan)\s*$"
 SOURCE = "skillgraph-py[web] @ git+https://github.com/Teut2711/skillgraph"
 PORTS = range(8765, 8775)
 STATE = sg.DATA / "dashboard.json"
@@ -123,8 +123,12 @@ def stop() -> str:
 def reply(word: str) -> str:
     """The hook's answer: blocking the prompt means no model call, and the reason is shown to the user."""
     try:
-        said = stop() if word == "stop" else start()
-    except (OSError, RuntimeError) as problem:
-        said = f"Dashboard did not start: {problem}"
+        if word == "scan":
+            import scan
+            said = scan.scan()
+        else:
+            said = stop() if word.endswith("stop") else start()
+    except (OSError, RuntimeError, ValueError) as problem:
+        said = f"/skillgraph {word} failed: {problem}"
     quiet = {"hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True}
     return json.dumps({"decision": "block", "reason": said, "hookSpecificOutput": quiet}, ensure_ascii=False)

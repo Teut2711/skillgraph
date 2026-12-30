@@ -41,6 +41,11 @@ under its `.claude/skills`; the main folder keeps what is shared. The brief lead
 `learn` and `new` write to the part you are in, or the one given with `--repo <path>` (`--repo main` for the main folder).
 A part's files are committed in that part's repo.
 
+A new submodule or skill is picked up by itself at the next request. `/skillgraph scan` typed in the chat (no model call), or
+`$SG scan`, reads everything again and lists what changed since the last scan: repos, skills, mistakes, problems, commits.
+Install and scan also set up each submodule: an empty `mistakes.md` and `curated.json` of its own. `repos_skip` keeps a
+submodule that is somebody else's code untouched.
+
 ## Learning at each stop
 
 The Stop hook asks for one thing at a time, once: record a mistake the user corrected, write a skill for a command

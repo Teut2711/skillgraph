@@ -77,6 +77,10 @@ shop is a repo of repos
 Each part keeps its own skills and mistakes in its own `.claude/skills`, and the part being worked in comes first.
 A single repo needs none of this and works the same as before.
 
+Add a submodule and it is used from your next request on. To see what changed since last time, type `/skillgraph scan`
+(no tokens): repos, skills, mistakes and problems added or gone, and new commits per repo. Installing and scanning also give each
+submodule its own empty mistakes and routing files, to commit in that repo; `repos_skip` in `config.yaml` leaves one out.
+
 ### Dashboard
 
 See and correct what it learned without knowing the folders. From your repo root:

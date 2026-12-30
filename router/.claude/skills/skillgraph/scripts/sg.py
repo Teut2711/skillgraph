@@ -18,6 +18,7 @@
     sg.py stop                                   at each stop: ask for one missing lesson or skill (Stop hook)
     sg.py guard                                  rules.json, for Claude Code's PreToolUse hook
     sg.py install <repo>                         put the engine and its hook into another repo
+    sg.py scan                                   read every repo again and say what changed since the last scan
     sg.py repos                                  what kind of project this folder is, and the parts found in it
     sg.py state                                  everything recorded so far, as JSON, for `skillgraph dashboard`
     sg.py build                                  rebuild graph.json (brief does it when stale)
@@ -406,7 +407,9 @@ def build() -> dict:
 def load() -> dict:
     # Strictly older: Linux may give a file written right after the graph the very same timestamp.
     if GRAPH.is_file() and max(f.stat().st_mtime for f in [*inputs(), Path(__file__)]) < GRAPH.stat().st_mtime:
-        return json.loads(read(GRAPH))
+        graph = json.loads(read(GRAPH))
+        if graph["skills"].keys() == skill_dirs().keys():  # a removed skill leaves no newer file behind
+            return graph
     return build()
 
 
@@ -1016,7 +1019,7 @@ def add_hooks(target: Path, events: list[tuple[str, str]], skill: str = "skillgr
 ENGINE = ["skills/skillgraph/SKILL.md", "skills/skillgraph/.gitignore", "skills/skillgraph/scripts/sg.py",
           "skills/skillgraph/scripts/router.py", "skills/skillgraph/scripts/graph.py",
           "skills/skillgraph/scripts/checks.py",
-          "skills/skillgraph/scripts/launch.py", "skills/skillgraph/scripts/repos.py", "skills/skillgraph/scripts/state.py", "skills/skillgraph/scripts/stop.py", "skills/skillgraph/scripts/usage.py",
+          "skills/skillgraph/scripts/launch.py", "skills/skillgraph/scripts/repos.py", "skills/skillgraph/scripts/scan.py", "skills/skillgraph/scripts/state.py", "skills/skillgraph/scripts/stop.py", "skills/skillgraph/scripts/usage.py",
           "skills/skill-architect/SKILL.md",
           "skills/skill-architect/scripts/architect_skills.py", "skills/skill-doctor/SKILL.md",
           "skills/skill-doctor/.gitignore", "skills/review-comments/SKILL.md", "skills/review-comments/.gitignore",
@@ -1053,7 +1056,7 @@ def install(target: Path) -> str:
         add_hooks(target, [("SessionStart", "hook")], "review-comments", "review_comments.py")
     print(f"installed into {target}. First study of its skills, sessions and scripts:\n", flush=True)
     engine = str(target / ".claude" / "skills" / "skillgraph" / "scripts" / "sg.py")
-    for command in (["review", "--all"], ["tools"]):
+    for command in (["review", "--all"], ["tools"], ["scan"]):
         subprocess.run([sys.executable, engine, *command], check=False)
     return "\nNext: add curated.json rows and config.yaml ledgers (see SKILL.md)."
 
@@ -1099,12 +1102,16 @@ def main() -> None:
     verdict.add_argument("finding", help="the id doctor prints")
     verdict.add_argument("status", choices=["approved", "rejected", "deferred"])
     sub.add_parser("usage").add_argument("--days", type=int, default=7)
-    for name in ("doctor", "eval", "build", "hook", "guard", "stop", "state", "repos"):
+    for name in ("doctor", "eval", "build", "hook", "guard", "stop", "state", "repos", "scan"):
         sub.add_parser(name)
     args = parser.parse_args()
 
     if args.command == "learn" and args.skill and args.skill not in skill_dirs():
         raise SystemExit(f"unknown skill: {args.skill}")
+    if args.command == "scan":
+        import scan
+        print(scan.scan())
+        return
     if args.command == "repos":
         print(project())
         return
@@ -1174,7 +1181,7 @@ def main() -> None:
         prompt = event.get("prompt", "")
         import launch
         if asked := re.match(launch.ASKED, prompt):
-            print(launch.reply(asked[1] or ""))
+            print(launch.reply(asked[1]))
             return
         if len(words(prompt)) < 3:
             return

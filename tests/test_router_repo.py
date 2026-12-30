@@ -434,3 +434,27 @@ def test_which_part_a_command_is_about(command: str, about: list[str]) -> None:
     import repos
 
     assert repos.named(command, ["backend"], Path("D:/shop")) == about
+
+
+def test_scan_says_what_changed(meta: Path) -> None:
+    def scan() -> str:
+        answer = json.loads(sg(meta, "hook", stdin=json.dumps({"prompt": "/skillgraph scan"})).stdout)
+        assert answer["decision"] == "block"
+        return answer["reason"]
+
+    scan()  # what the fixture added after the install
+    assert "No changes since" in scan()
+    # A submodule added, a skill removed, a mistake recorded.
+    git(meta / "tools" / "borrowed", "add", ".")
+    git(meta / "tools" / "borrowed", "commit", "-qm", "first")
+    git(meta, "submodule", "add", "-q", (meta / "tools" / "borrowed").as_posix(), "extra")
+    (meta / "packages" / "ui" / ".claude" / "skills" / "walrus" / "SKILL.md").unlink()
+    assert "walrus" not in sg(meta, "brief", "paint the walrus").stdout
+    sg(meta, "learn", "flushed the wrong zebra herd", "count the herd first", "--repo", "backend")
+    git(meta / "backend", "commit", "--allow-empty", "-qm", "second")
+    out = scan()
+    assert "set up skillgraph in: extra" in out
+    assert (meta / "extra" / ".claude" / "skills" / "skillgraph" / "mistakes.md").is_file()
+    assert not (meta / "tools" / "borrowed" / ".claude" / "skills" / "skillgraph").exists()
+    assert "repos added: extra" in out and "skills removed: walrus" in out
+    assert "new mistake:" in out and "zebra herd" in out and "backend: 1 new commits" in out
