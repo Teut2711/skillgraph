@@ -1,6 +1,7 @@
 ---
 name: skillgraph
 description: "Route a task to the right skill, section and past mistake; learn from outcomes; turn repeated chores into tools. Use before a non-trivial task, after a correction, or when asked to build a project tool."
+argument-hint: "[help | scan | dashboard [stop]]"
 ---
 
 # skillgraph
@@ -15,6 +16,11 @@ Generic. `install.sh` gives it its own environment (`.venv` beside this file, ma
 `curated.json` (words people use for each skill, plus held-out test prompts) and `mistakes.md`.
 
 `SG="python .claude/skills/skillgraph/scripts/sg.py"`
+
+## Hints
+
+In opencode the same commands are `/skillgraph/help`, `/skillgraph/scan` and so on. In Claude Code, typing `/skillgraph` shows the `/skillgraph:*` commands in the menu, each with its description. `/skillgraph` or
+`/skillgraph:help` lists them (no model call), and a new or cleared session shows one tip.
 
 ## Loop
 

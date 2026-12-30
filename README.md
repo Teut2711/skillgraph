@@ -88,6 +88,7 @@ See and correct what it learned without knowing the folders. From your repo root
 Type this in Claude Code. The prompt hook handles it, so no model is called and it costs no tokens:
 
 ```text
+/skillgraph:help               # lists the commands; typing /skillgraph shows them all in the menu (opencode: /skillgraph/help)
 /skillgraph dashboard          # starts it and opens your browser
 /skillgraph dashboard stop
 ```

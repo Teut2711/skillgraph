@@ -15,6 +15,9 @@
     sg.py forget <id>                            drop a recorded mistake; its text stays in history.jsonl
     sg.py new <name> "<what>" "<asked as>"       scaffold a project tool (skill + script + routing row)
     sg.py hook                                   the brief, for Claude Code's UserPromptSubmit hook
+    sg.py help                                   the commands, as /skillgraph:help lists them
+    sg.py dashboard [stop]                       start or stop the dashboard
+    sg.py hint                                   one tip at session start (SessionStart hook)
     sg.py stop                                   at each stop: ask for one missing lesson or skill (Stop hook)
     sg.py guard                                  rules.json, for Claude Code's PreToolUse hook
     sg.py install <repo>                         put the engine and its hook into another repo
@@ -33,6 +36,7 @@ import hashlib
 import json
 import math
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -1016,7 +1020,10 @@ def add_hooks(target: Path, events: list[tuple[str, str]], skill: str = "skillgr
         settings_file.write_text(json.dumps(loaded, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
-ENGINE = ["skills/skillgraph/SKILL.md", "skills/skillgraph/.gitignore", "skills/skillgraph/scripts/sg.py",
+COMMANDS = ("help", "scan", "dashboard", "dashboard-stop", "learn", "tokens", "doctor", "tools")
+ENGINE = ["skills/skillgraph/SKILL.md",
+          *(f"commands/skillgraph/{name}.md" for name in COMMANDS),
+          "skills/skillgraph/.gitignore", "skills/skillgraph/scripts/sg.py",
           "skills/skillgraph/scripts/router.py", "skills/skillgraph/scripts/graph.py",
           "skills/skillgraph/scripts/checks.py",
           "skills/skillgraph/scripts/launch.py", "skills/skillgraph/scripts/repos.py", "skills/skillgraph/scripts/scan.py", "skills/skillgraph/scripts/state.py", "skills/skillgraph/scripts/stop.py", "skills/skillgraph/scripts/usage.py",
@@ -1025,6 +1032,7 @@ ENGINE = ["skills/skillgraph/SKILL.md", "skills/skillgraph/.gitignore", "skills/
           "skills/skill-doctor/.gitignore", "skills/review-comments/SKILL.md", "skills/review-comments/.gitignore",
           "skills/review-comments/scripts/review_comments.py", "skills/tool-smith/SKILL.md", "skills/hook-plugin/SKILL.md"]
 PLUGIN = ".opencode/plugins/skillgraph/index.ts"
+OPENCODE = [PLUGIN, *(f".opencode/commands/skillgraph/{name}.md" for name in COMMANDS)]
 
 
 def install(target: Path) -> str:
@@ -1034,8 +1042,8 @@ def install(target: Path) -> str:
     source = DATA.parents[1]
     kept: set[str] = set()
     for name, origin, copy in [*((n, source / n, target / ".claude" / n) for n in ENGINE),
-                               (PLUGIN, ROOT / PLUGIN, target / PLUGIN)]:
-        skill = Path(name).parts[1] if name != PLUGIN else ""
+                               *((n, ROOT / n, target / n) for n in OPENCODE)]:
+        skill = Path(name).parts[1] if name not in OPENCODE else ""
         page = target / ".claude" / "skills" / skill / "SKILL.md"
         # A repo's own skill of the same name (or a stub leading to one) is never overwritten.
         if skill and skill != "skillgraph" and ((target / ".agents" / "skills" / skill / "SKILL.md").is_file()
@@ -1045,9 +1053,14 @@ def install(target: Path) -> str:
         if origin.is_file() and origin.resolve() != copy.resolve():
             copy.parent.mkdir(parents=True, exist_ok=True)
             copy.write_bytes(origin.read_bytes())
+    # The menu commands name the engine's own Python where there is one (PyYAML is installed there).
+    if venv := repo_python(target):
+        for command in (*target.glob(".claude/commands/skillgraph/*.md"), *target.glob(".opencode/commands/skillgraph/*.md")):
+            text = command.read_bytes().decode("utf-8")
+            command.write_bytes(text.replace("python .claude/", f"./{venv} .claude/").encode("utf-8"))
     if kept:
         print(f"kept this repo's own: {', '.join(sorted(kept))}")
-    events = [("UserPromptSubmit", "hook"), ("Stop", "stop"), ("SessionEnd", "review --hook")]
+    events = [("UserPromptSubmit", "hook"), ("SessionStart", "hint"), ("Stop", "stop"), ("SessionEnd", "review --hook")]
     # The guard starts Python on every tool call, so it is added only where there are rules to check.
     if (target / ".claude" / "skills" / "skillgraph" / "rules.json").is_file():
         events.append(("PreToolUse", "guard"))
@@ -1102,7 +1115,8 @@ def main() -> None:
     verdict.add_argument("finding", help="the id doctor prints")
     verdict.add_argument("status", choices=["approved", "rejected", "deferred"])
     sub.add_parser("usage").add_argument("--days", type=int, default=7)
-    for name in ("doctor", "eval", "build", "hook", "guard", "stop", "state", "repos", "scan"):
+    sub.add_parser("dashboard").add_argument("stop", nargs="?", choices=["stop"])
+    for name in ("help", "doctor", "eval", "build", "hook", "hint", "guard", "stop", "state", "repos", "scan"):
         sub.add_parser(name)
     args = parser.parse_args()
 
@@ -1174,6 +1188,21 @@ def main() -> None:
         if said:
             print(json.dumps(said, ensure_ascii=False))
         return
+    if args.command == "help":
+        import launch
+        print(launch.HELP)
+        return
+    if args.command == "dashboard":
+        import launch
+        print(launch.stop() if args.stop else launch.start())
+        return
+    if args.command == "hint":
+        # Claude Code SessionStart: one tip shown to the user, never added to the context.
+        sys.stdin.reconfigure(encoding="utf-8")
+        if json.load(sys.stdin).get("source") in ("startup", "clear"):
+            import launch
+            print(json.dumps({"systemMessage": f"skillgraph tip: {random.choice(launch.TIPS)}"}, ensure_ascii=False))
+        return
     if args.command == "hook":
         # Claude Code UserPromptSubmit: stdout joins the context. Silent unless the graph has something.
         sys.stdin.reconfigure(encoding="utf-8")
@@ -1181,7 +1210,7 @@ def main() -> None:
         prompt = event.get("prompt", "")
         import launch
         if asked := re.match(launch.ASKED, prompt):
-            print(launch.reply(asked[1]))
+            print(launch.reply(asked[1] or "help"))
             return
         if len(words(prompt)) < 3:
             return

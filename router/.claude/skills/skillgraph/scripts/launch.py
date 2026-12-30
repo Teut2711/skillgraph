@@ -1,4 +1,4 @@
-"""`/skillgraph dashboard` and `/skillgraph scan` typed in the chat: answered by the prompt hook, with no model call."""
+"""`/skillgraph`, `help`, `scan` and `dashboard` typed in the chat: answered by the prompt hook, with no model call."""
 from __future__ import annotations
 
 import importlib.util
@@ -15,7 +15,26 @@ from pathlib import Path
 
 import sg
 
-ASKED = r"\s*/skillgraph\s+(dashboard(?:\s+stop)?|scan)\s*$"
+# bare /skillgraph means help; /skillgraph:scan (the menu entry) is the same as /skillgraph scan
+ASKED = r"\s*/skillgraph(?:(?:\s+|:)(help|dashboard(?:[\s-]+stop)?|scan))?\s*$"
+HELP = """Type / then skillgraph to see these in the menu. No tokens used:
+  /skillgraph:help            this list
+  /skillgraph:scan            read the skills again, list what changed
+  /skillgraph:dashboard       mistakes, skills, tokens in your browser
+  /skillgraph:dashboard-stop
+Done by the agent:
+  /skillgraph:learn           after a correction, so it is not repeated
+  /skillgraph:tokens          token report
+  /skillgraph:doctor          broken, stale or contradictory skills
+  /skillgraph:tools           turn a repeated chore into a command"""
+TIPS = (
+    "/skillgraph:help lists the commands",
+    "/skillgraph:dashboard shows mistakes, skills and tokens, with no tokens used",
+    "/skillgraph:scan says what changed since the last scan",
+    "after a correction, /skillgraph:learn remembers it",
+    "/skillgraph:tokens says where your tokens went",
+    "/skillgraph:tools turns a repeated chore into a command",
+)
 SOURCE = "skillgraph-py[web] @ git+https://github.com/Teut2711/skillgraph"
 PORTS = range(8765, 8775)
 STATE = sg.DATA / "dashboard.json"
@@ -123,7 +142,9 @@ def stop() -> str:
 def reply(word: str) -> str:
     """The hook's answer: blocking the prompt means no model call, and the reason is shown to the user."""
     try:
-        if word == "scan":
+        if word == "help":
+            said = HELP
+        elif word == "scan":
             import scan
             said = scan.scan()
         else:

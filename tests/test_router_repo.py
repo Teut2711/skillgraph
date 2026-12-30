@@ -254,7 +254,7 @@ def test_comment_follows_its_lines_and_waits_for_a_yes(repo: Path) -> None:
 def test_install_adds_the_comment_hook_once(repo: Path) -> None:
     subprocess.run([sys.executable, str(ENGINE), "install", str(repo)], check=True, capture_output=True)
     hooks = json.loads((repo / ".claude" / "settings.json").read_text(encoding="utf-8"))["hooks"]
-    assert [len(hooks[e]) for e in ("SessionStart", "UserPromptSubmit", "Stop", "SessionEnd")] == [1, 1, 1, 1]
+    assert [len(hooks[e]) for e in ("SessionStart", "UserPromptSubmit", "Stop", "SessionEnd")] == [2, 1, 1, 1]
 
 
 def test_correction_sent_while_the_agent_worked_is_told_once(repo: Path, tmp_path: Path) -> None:
@@ -458,3 +458,28 @@ def test_scan_says_what_changed(meta: Path) -> None:
     assert not (meta / "tools" / "borrowed" / ".claude" / "skills" / "skillgraph").exists()
     assert "repos added: extra" in out and "skills removed: walrus" in out
     assert "new mistake:" in out and "zebra herd" in out and "backend: 1 new commits" in out
+
+
+@pytest.mark.parametrize("typed", ["/skillgraph", "/skillgraph help ", "/skillgraph:help"])
+def test_help_is_answered_without_a_model_call(repo: Path, typed: str) -> None:
+    answer = json.loads(sg(repo, "hook", stdin=json.dumps({"prompt": typed})).stdout)
+    assert answer["decision"] == "block"
+    assert "/skillgraph:dashboard" in answer["reason"]
+    assert (repo / ".claude" / "commands" / "skillgraph" / "scan.md").is_file()
+
+
+def test_a_tip_is_shown_at_a_new_session_only(repo: Path) -> None:
+    said = json.loads(sg(repo, "hint", stdin=json.dumps({"source": "startup"})).stdout)
+    assert said["systemMessage"].startswith("skillgraph tip: ")
+    assert sg(repo, "hint", stdin=json.dumps({"source": "compact"})).stdout == ""
+    hooks = json.loads((repo / ".claude" / "settings.json").read_text(encoding="utf-8"))["hooks"]
+    assert any(h["command"].endswith("sg.py\" hint") or h["command"].endswith("sg.py hint")
+               for group in hooks["SessionStart"] for h in group["hooks"])
+
+
+def test_both_editors_get_menu_commands_that_run(repo: Path) -> None:
+    for editor in (".claude", ".opencode"):
+        for name in ("help", "scan", "dashboard", "dashboard-stop", "learn", "tokens", "doctor", "tools"):
+            text = (repo / editor / "commands" / "skillgraph" / f"{name}.md").read_text(encoding="utf-8")
+            assert text.startswith('---\ndescription: "')
+    assert "/skillgraph:scan" in sg(repo, "help").stdout

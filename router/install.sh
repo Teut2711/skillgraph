@@ -33,6 +33,14 @@ stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 for file in \
     .claude/skills/skillgraph/SKILL.md \
+    .claude/commands/skillgraph/help.md \
+    .claude/commands/skillgraph/scan.md \
+    .claude/commands/skillgraph/dashboard.md \
+    .claude/commands/skillgraph/dashboard-stop.md \
+    .claude/commands/skillgraph/learn.md \
+    .claude/commands/skillgraph/tokens.md \
+    .claude/commands/skillgraph/doctor.md \
+    .claude/commands/skillgraph/tools.md \
     .claude/skills/skillgraph/.gitignore \
     .claude/skills/skillgraph/scripts/sg.py \
     .claude/skills/skillgraph/scripts/router.py \
@@ -53,6 +61,14 @@ for file in \
     .claude/skills/skill-doctor/.gitignore \
     .claude/skills/tool-smith/SKILL.md \
     .claude/skills/hook-plugin/SKILL.md \
+    .opencode/commands/skillgraph/help.md \
+    .opencode/commands/skillgraph/scan.md \
+    .opencode/commands/skillgraph/dashboard.md \
+    .opencode/commands/skillgraph/dashboard-stop.md \
+    .opencode/commands/skillgraph/learn.md \
+    .opencode/commands/skillgraph/tokens.md \
+    .opencode/commands/skillgraph/doctor.md \
+    .opencode/commands/skillgraph/tools.md \
     .opencode/plugins/skillgraph/index.ts; do
     mkdir -p "$stage/$(dirname "$file")"
     curl -fsSL "$base/$file" -o "$stage/$file"
