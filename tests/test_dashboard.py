@@ -1,0 +1,75 @@
+"""The dashboard reads and writes a repo only through its installed engine."""
+
+import asyncio
+import json
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+from skillgraph.web import dashboard
+
+ENGINE = Path(__file__).parents[1] / "router" / ".claude" / "skills" / "skillgraph" / "scripts" / "sg.py"
+
+
+def test_reads_an_installed_repo_and_saves_a_comment(tmp_path: Path) -> None:
+    subprocess.run([sys.executable, str(ENGINE), "install", str(tmp_path)], check=True, capture_output=True)
+    dashboard.run_engine(tmp_path, "add", "--about=", "--", "repo", "- starts with a dash")
+    found = dashboard.read_state(tmp_path)
+    assert [c["text"] for c in found["comments"]] == ["- starts with a dash"]
+    assert {s["name"] for s in found["skills"]} >= {"skillgraph", "review-comments"}
+    assert dashboard.create_dashboard(str(tmp_path))
+
+
+def test_says_when_skillgraph_is_not_installed(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        dashboard.read_state(tmp_path)
+
+
+@pytest.mark.parametrize(("origin", "passes"), [(b"http://127.0.0.1:8000", True), (b"https://evil.example", False)])
+def test_only_its_own_page_may_open_the_socket(origin: bytes, passes: bool) -> None:
+    reached, sent = [], []
+
+    async def inner(scope, receive, send):
+        reached.append(scope)
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "websocket", "headers": [(b"host", b"127.0.0.1:8000"), (b"origin", origin)]}
+    asyncio.run(dashboard.SameOrigin(inner)(scope, None, send))
+    assert bool(reached) is passes and bool(sent) is not passes
+
+
+def test_typed_in_the_chat_it_starts_and_stops_without_the_model(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("SKILLGRAPH_OPEN", "0")
+    subprocess.run([sys.executable, str(ENGINE), "install", str(tmp_path)], check=True, capture_output=True)
+    engine = tmp_path / ".claude" / "skills" / "skillgraph" / "scripts" / "sg.py"
+
+    def typed(prompt: str) -> dict:
+        done = subprocess.run(
+            [sys.executable, str(engine), "hook"],
+            input=json.dumps({"prompt": prompt}),
+            capture_output=True,
+            encoding="utf-8",
+            timeout=25,
+        )
+        return json.loads(done.stdout)
+
+    started = typed("/skillgraph dashboard")
+    try:
+        assert started["decision"] == "block"
+        url = re.search(r"http://127\.0\.0\.1:\d+", started["reason"])[0]
+        for _ in range(60):
+            try:
+                urllib.request.urlopen(url + "/api/state", timeout=10)
+                break
+            except OSError:
+                time.sleep(0.5)
+        assert "already running" in typed("/skillgraph dashboard")["reason"]
+    finally:
+        assert typed("/skillgraph dashboard stop")["reason"] == "Dashboard stopped."

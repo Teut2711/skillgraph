@@ -40,7 +40,8 @@ def words(text: str) -> Counter:
 def fields(name: str, skill: dict) -> dict[str, str]:
     return {"examples": " ".join(skill["tasks"]), "name": name.replace("-", " "), "description": skill["description"],
             "headings": " ".join(s["heading"] for s in skill["sections"]),
-            "scripts": " ".join(s["path"] for s in skill["scripts"]), # Text moved to reference/ is still what the skill is about.
+            "scripts": " ".join(s["path"] for s in skill["scripts"]),
+            # Text moved to reference/ is still what the skill is about.
             "body": " ".join([skill["body"], *(p["text"] for p in skill.get("pages", []))])}
 
 

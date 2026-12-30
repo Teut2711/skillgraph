@@ -1,0 +1,90 @@
+"""Everything skillgraph knows about this repo, as data: the dashboard only draws it."""
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+
+import checks
+import sg
+
+BASE = {"skillgraph", "skill-doctor", "skill-architect", "tool-smith", "hook-plugin", "review-comments"}
+ENTRY = re.compile(r"(?P<date>\d{4}-\d\d-\d\d) (?P<what>.*?)(?: Rule: (?P<rule>.*))?$", re.S)
+
+
+def lines(path: Path) -> list[dict]:
+    return [json.loads(line) for line in sg.read(path).splitlines()] if path.is_file() else []
+
+
+def own(graph: dict) -> dict:
+    """Skills of this repo, without the ones of the user's home folder."""
+    return {name: s for name, s in graph["skills"].items() if not s["file"].startswith(("~", "/")) and s["file"][1:2] != ":"}
+
+
+def mistakes(graph: dict) -> list[dict]:
+    missing = {id(lesson) for lesson in checks.unstated(graph["lessons"], own(graph))}
+    out = []
+    for lesson in graph["lessons"]:
+        found = ENTRY.match(lesson["text"])
+        kind = lesson["state"] if lesson["state"] in {"mistake", "lesson"} else "problem"
+        if "=>" not in lesson["text"] and lesson["where"].endswith(" sessions"):
+            kind = "command"
+        out.append({"id": sg.fingerprint(lesson["text"])[:6] if kind == "mistake" else "", "date": found["date"] if found else "", "what": found["what"] if found else lesson["text"],
+                    "rule": (found["rule"] if found else "") or lesson["fix"], "kind": kind, "where": lesson["where"],
+                    "in_skill": id(lesson) not in missing})
+    return sorted(sorted(out, key=lambda m: m["date"], reverse=True), key=lambda m: m["kind"] != "mistake")
+
+
+def first_seen() -> dict[str, str]:
+    """SKILL.md -> the day it was first committed; one git call for all of them."""
+    done = subprocess.run(["git", "log", "--diff-filter=A", "--format=@%as", "--name-only", "--", "*SKILL.md"], cwd=sg.ROOT,
+                          capture_output=True, encoding="utf-8", errors="replace", check=False)
+    out, day = {}, ""
+    for line in done.stdout.splitlines():
+        if line.startswith("@"):
+            day = line[1:]
+        elif line:
+            out[line] = day  # newest first, so the last one written is the oldest
+    return out
+
+
+def skills(graph: dict, rewards: list[dict], history: list[dict]) -> list[dict]:
+    made = {row["what"] for row in history if row["kind"] == "skill"}
+    score = Counter((row["skill"], row["score"] > 0) for row in rewards)
+    mine, seen = own(graph), first_seen()
+    out = []
+    for name, skill in graph["skills"].items():
+        origin = "base" if name in BASE else "made" if name in made else "repo" if name in mine else "home"
+        out.append({"name": name, "file": skill["file"], "description": skill["description"], "origin": origin,
+                    "added": seen.get(skill["file"], ""),
+                    "size": len(skill["body"]), "worked": score[name, True], "passed_over": score[name, False],
+                    "asked_as": skill["tasks"], "scripts": skill["scripts"], "pages": [p["file"] for p in skill.get("pages", [])],
+                    "links": [{"name": other, "why": why} for other, _, why in graph["edges"].get(name, [])]})
+    return sorted(out, key=lambda s: s["name"])
+
+
+def texts(graph: dict) -> dict[str, str]:
+    """Each skill file as it is on disk, so line numbers are the real ones."""
+    files = [f for s in graph["skills"].values() for f in (s["file"], *(p["file"] for p in s.get("pages", [])))]
+    return {f: sg.read(sg.located(f)) for f in files if sg.located(f).is_file()}
+
+
+def collect(graph: dict) -> dict:
+    rewards, history = lines(sg.LOG), lines(sg.HISTORY)
+    noted, found = mistakes(graph), skills(graph, rewards, history)
+    past = history + [{"date": m["date"], "kind": "mistake", "what": m["what"]} for m in noted if m["kind"] == "mistake"]
+    named = {row["what"] for row in history if row["kind"] == "skill"}
+    past += [{"date": s["added"], "kind": "skill", "what": s["name"]} for s in found if s["added"] and s["name"] not in named]
+    notes = sg.review_comments
+    comments = [row | {"now": notes.place(row)} for row in notes.read(notes.OPEN)] if notes else []
+    past += [{"date": row["resolved"], "kind": "comment", "what": f"{row['on']}: {row['text']} Answer: {row['reply'] or 'none'}"}
+             for row in (notes.read(notes.RESOLVED) if notes else [])]
+    usage = sg.DATA / "USAGE.md"
+    return {"repo": sg.ROOT.name, "path": str(sg.ROOT), "made": f"{datetime.now():%Y-%m-%d %H:%M}",
+            "mistakes": noted, "skills": found, "texts": texts(graph), "rewards": rewards[::-1],
+            "comments": comments, "findings": sg.findings(graph), "rules": sg.rules(), "accuracy": sg.evaluate(graph) if sg.curation()["test"] else "",
+            "usage": sg.read(usage) if usage.is_file() else "",
+            "history": sorted(past, key=lambda row: row["date"], reverse=True)}

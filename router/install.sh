@@ -38,8 +38,13 @@ for file in \
     .claude/skills/skillgraph/scripts/router.py \
     .claude/skills/skillgraph/scripts/graph.py \
     .claude/skills/skillgraph/scripts/checks.py \
+    .claude/skills/skillgraph/scripts/launch.py \
+    .claude/skills/skillgraph/scripts/state.py \
     .claude/skills/skillgraph/scripts/stop.py \
     .claude/skills/skillgraph/scripts/usage.py \
+    .claude/skills/review-comments/SKILL.md \
+    .claude/skills/review-comments/.gitignore \
+    .claude/skills/review-comments/scripts/review_comments.py \
     .claude/skills/skill-architect/SKILL.md \
     .claude/skills/skill-architect/scripts/architect_skills.py \
     .claude/skills/skill-doctor/SKILL.md \

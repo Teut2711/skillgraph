@@ -74,6 +74,7 @@ include = ["skillgraph*"]
 [tool.setuptools.package-data]
 skillgraph = [
     "data/queries/*.scm",
+    "web/*.css",
     "data/skill/SKILL.md",
     "data/skill/templates/*",
 ]

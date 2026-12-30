@@ -44,6 +44,18 @@ time.
 session, tool output, skills loaded, and what to change. Saved to `USAGE.md`, local only. The Stop hook
 refreshes it once a day in the background, and tells the user once when a session sends over 150,000 tokens per call.
 
+## Dashboard
+
+The user types `/skillgraph dashboard` (`/skillgraph dashboard stop` ends it): the prompt hook starts it with no model call.
+It runs in the background; its output and errors are kept in `dashboard.log` beside this file.
+If those words reach you anyway, the hook is not installed: run the command below.
+
+For the user, to see what was added and learned: pages for mistakes, skills, rewards, problems, tokens and history.
+There the user can also reword or forget a mistake, judge a problem, and leave comments on a range of
+skill lines, a mistake or a problem (skill `review-comments`). From the repo root:
+
+`uvx --from "skillgraph-py[web] @ git+https://github.com/Teut2711/skillgraph" skillgraph dashboard .`
+
 ## Rules at tool time
 
 `$SG learn "<what went wrong>" "<what to do>" --when "<regex>"` adds a row to `rules.json` and the PreToolUse hook.

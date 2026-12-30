@@ -11,4 +11,8 @@ seen.json
 USAGE.md
 .venv/
 learned.json
+history.jsonl
+dashboard.json
+dashboard.log
+dashboard.log.1
 REPO.md

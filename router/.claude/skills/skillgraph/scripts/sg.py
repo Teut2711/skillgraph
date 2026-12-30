@@ -11,11 +11,14 @@
     sg.py decide <id> approved|rejected|deferred verdict on a doctor finding; rejected ones stay hidden
     sg.py eval                                   router accuracy on curated test prompts
     sg.py learn "<what went wrong>" "<rule>"     recorded mistake, shown by later briefs
+    sg.py amend <id> "<what>" "<rule>"           reword a recorded mistake (ids: sg.py state, or the dashboard)
+    sg.py forget <id>                            drop a recorded mistake; its text stays in history.jsonl
     sg.py new <name> "<what>" "<asked as>"       scaffold a project tool (skill + script + routing row)
     sg.py hook                                   the brief, for Claude Code's UserPromptSubmit hook
     sg.py stop                                   at each stop: ask for one missing lesson or skill (Stop hook)
     sg.py guard                                  rules.json, for Claude Code's PreToolUse hook
     sg.py install <repo>                         put the engine and its hook into another repo
+    sg.py state                                  everything recorded so far, as JSON, for `skillgraph dashboard`
     sg.py build                                  rebuild graph.json (brief does it when stale)
 
 Everything is derived from disk. Curated routing rows live in curated.json.
@@ -41,6 +44,12 @@ from graph import activate, edges
 
 from router import Router, words
 
+sys.path.append(str(Path(__file__).resolve().parents[2] / "review-comments" / "scripts"))
+try:
+    import review_comments
+except ImportError:  # a repo may have a skill of its own under that name
+    review_comments = None
+
 HERE = Path(__file__).resolve().parent
 DATA = HERE.parent
 # The skill lives at <repo>/<agent dir>/skills/skillgraph/scripts; everything project-specific is in config.yaml.
@@ -60,6 +69,7 @@ IDEAS = DATA / "TOOL_IDEAS.md"
 RULES = DATA / "rules.json"
 SEEN = DATA / "seen.json"
 DECISIONS = DATA / "decisions.json"
+HISTORY = DATA / "history.jsonl"
 # A script whose path or first lines name a change is shown with a warning, not as something to just run.
 MUTATES = re.compile(r"(?<![a-z])(delete|truncate|drop|destroy|wipe|reset|restart|rollout|deploy|apply|push|kill|purge|migrate|backfill)(?![a-z])", re.I)
 DEFAULTS = {"skill_roots": [".claude/skills", ".agents/skills", "~/.claude/skills"],
@@ -368,12 +378,12 @@ def compounds(graph: dict, query: str) -> str:
     return " ".join(name for name in graph["skills"] if name.replace("-", "") in joined)
 
 
-def route(graph: dict, query: str, top: int = 3) -> list[str]:
+def route(graph: dict, query: str, top: int = 3, router: Router | None = None) -> list[str]:
     """Best first; empty when no skill shares enough words to be worth reading."""
     if not words(query) or not graph["skills"]:
         return []
     query = f"{query} {compounds(graph, query)}"
-    router = Router(graph)
+    router = router or Router(graph)
     lexical = router.lexical(query)
     scores = router.rank(query)
     ranked = list(scores)
@@ -427,6 +437,7 @@ def brief(graph: dict, query: str) -> str:
         out += [f"ask first, it changes things: {s['path']}" for s in risky]
         out += [f"page  {p['file']}" for score, p in idf_rank(query, top.get("pages", []), "text")[:1] if score >= 0.4]
         out += [f"note  {n['file']}" for score, n in idf_rank(query, top.get("notes", []), "text")[:2] if score >= 0.4]
+        out += review_comments.waiting(set(shown)) if review_comments else []
         lit = [(name, why) for name, _, why in activate(shown, graph.get("edges", {})) if name not in shown][:3]
         out += ["also  " + ", ".join(f"{name} ({why})" for name, why in lit)] if lit else []
     out = out or ["skill: no match, search normally"]
@@ -489,6 +500,32 @@ def summarize(graph: dict) -> str:
     return f"{written} of {len(stale)} stale summaries written"
 
 
+def remember(kind: str, what: str) -> None:
+    """What skillgraph itself added or changed, for the dashboard's history."""
+    with HISTORY.open("a", encoding="utf-8", newline="\n") as file:
+        file.write(json.dumps({"date": date.today().isoformat(), "kind": kind, "what": what}, ensure_ascii=False) + "\n")
+
+
+def rewrite_mistake(key: str, new: str) -> None:
+    """Replace one line of mistakes.md, found by its fingerprint: a row changed meanwhile is refused, not overwritten."""
+    kept = read(MISTAKES).splitlines() if MISTAKES.is_file() else []
+    at = next((i for i, line in enumerate(kept) if line.startswith("- ") and fingerprint(line[2:])[:6] == key), None)
+    if at is None:
+        raise SystemExit(f"no recorded mistake {key}: it was changed or removed; read again")
+    old = kept[at][2:]
+    kept[at:at + 1] = [f"- {old[:10]} {new}"] if new else []
+    temp = MISTAKES.with_suffix(f".{os.getpid()}.tmp")
+    temp.write_text("\n".join(kept) + "\n", encoding="utf-8", newline="\n")
+    os.replace(temp, MISTAKES)
+    remember("reworded" if new else "forgotten", old)
+    if new and review_comments:
+        review_comments.rename(key, fingerprint(kept[at][2:])[:6])
+
+
+def one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
 def scaffold(name: str, what: str, asked: str) -> str:
     """A new project tool = a skill folder with a script and a routing row, so the next task finds it."""
     folder = SKILL_ROOTS[0] / name
@@ -503,6 +540,7 @@ def scaffold(name: str, what: str, asked: str) -> str:
     curated = curation()
     curated["tasks"][name] = [asked]
     CURATED.write_text(json.dumps(curated, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    remember("skill", name)
     return f"created {rel(script)} and {rel(folder / 'SKILL.md')}"
 
 
@@ -754,7 +792,7 @@ def unloadable(text: str) -> str:
     return "invalid YAML, strict loaders drop it: quote the description, it holds ': '" if bare and ": " in bare.group(1) else ""
 
 
-def doctor(graph: dict) -> str:
+def findings(graph: dict) -> list[dict]:
     out, unrouted = [], []
     curated = curation()["tasks"]
     for name, skill in graph["skills"].items():
@@ -785,8 +823,9 @@ def doctor(graph: dict) -> str:
         except (KeyError, re.error):
             out.append(f"rule never fires (bad or missing 'when'): {rule.get('id', '?')} in {RULES.name}")
     out += [f"curated row for unknown skill: {name}" for name in curated if name not in graph["skills"]]
+    router = Router(graph)
     for task in graph["tasks"]:
-        first = route(graph, task["task"], 1)
+        first = route(graph, task["task"], 1, router)
         if first[:1] != [task["skill"]]:
             out.append(f"ambiguous: '{task['task']}' is {task['skill']}, router says {first[:1] or 'none'}")
     own = {n: s for n, s in graph["skills"].items() if not s["file"].startswith(("~", "/")) and s["file"][1:2] != ":"}
@@ -803,13 +842,13 @@ def doctor(graph: dict) -> str:
         more = f" and {len(unrouted) - 8} more" if len(unrouted) > 8 else ""
         out.append(f"no routing rows in curated.json ({len(unrouted)}): {', '.join(unrouted[:8])}{more}")
     verdicts = json.loads(read(DECISIONS)) if DECISIONS.is_file() else {}
-    shown = []
-    for finding in out:
-        key = fingerprint(finding)[:6]
-        verdict = verdicts.get(key, "")
-        if verdict != "rejected":
-            shown.append(f"{key} {finding}" + (f"  [{verdict}]" if verdict else ""))
-    return "\n".join(shown) or "no findings"
+    keys = [fingerprint(finding)[:6] for finding in out]
+    return [{"id": key, "text": finding, "verdict": verdicts.get(key, "")} for key, finding in zip(keys, out, strict=True)]
+
+
+def doctor(graph: dict) -> str:
+    return "\n".join(f"{f['id']} {f['text']}" + (f"  [{f['verdict']}]" if f["verdict"] else "")
+                     for f in findings(graph) if f["verdict"] != "rejected") or "no findings"
 
 
 def evaluate(graph: dict) -> str:
@@ -821,11 +860,11 @@ def evaluate(graph: dict) -> str:
     out.append(f"{'ranking':11} hit@1 {sum(r[:1] == [w] for r, w in ranked)}/{len(ranked)}  "
                f"hit@3 {sum(w in r for r, w in ranked)}/{len(ranked)}")
     none = [p for p, want in tests if not want]
-    routed = [(route(graph, p), w) for p, w in tests if w]
+    routed = [(route(graph, p, router=router), w) for p, w in tests if w]
     out.append(f"{'brief':11} hit@1 {sum(r[:1] == [w] for r, w in routed)}/{len(routed)}  "
                f"hit@3 {sum(w in r for r, w in routed)}/{len(routed)}")
-    out.append(f"'no match' prompts kept silent: {sum(not route(graph, p) for p in none)}/{len(none)}")
-    out += [f"miss: '{p}' want {w} got {route(graph, p)}" for p, w in tests if w and w not in route(graph, p)]
+    out.append(f"'no match' prompts kept silent: {sum(not route(graph, p, router=router) for p in none)}/{len(none)}")
+    out += [f"miss: '{p}' want {w} got {got}" for (got, w), p in zip(routed, [p for p, w in tests if w], strict=True) if w not in got]
     return "\n".join(out)
 
 
@@ -874,18 +913,18 @@ def repo_python(target: Path) -> str:
     return next((p for p in pythons if (target / p).is_file()), "")
 
 
-def add_hooks(target: Path, events: list[tuple[str, str]]) -> None:
-    """Register `sg.py <verb>` on Claude Code events, once each."""
+def add_hooks(target: Path, events: list[tuple[str, str]], skill: str = "skillgraph", script: str = "sg.py") -> None:
+    """Register `<script> <verb>` on Claude Code events, once each."""
     venv = repo_python(target)
     python = f'"$CLAUDE_PROJECT_DIR/{venv}"' if venv else ("python" if os.name == "nt" else "python3")
-    script = f'{python} "$CLAUDE_PROJECT_DIR/.claude/skills/skillgraph/scripts/sg.py"'
+    run = f'{python} "$CLAUDE_PROJECT_DIR/.claude/skills/{skill}/scripts/{script}"'
     settings_file = target / ".claude" / "settings.json"
     loaded = json.loads(read(settings_file)) if settings_file.is_file() else {}
     added = False
     for event, verb in events:
         groups = loaded.setdefault("hooks", {}).setdefault(event, [])
-        if not any("skillgraph" in hook.get("command", "") for group in groups for hook in group.get("hooks", [])):
-            groups.append({"hooks": [{"type": "command", "command": f"{script} {verb}", "timeout": 30}]})
+        if not any(f"/{skill}/scripts/" in hook.get("command", "").replace("\\", "/") for group in groups for hook in group.get("hooks", [])):
+            groups.append({"hooks": [{"type": "command", "command": f"{run} {verb}", "timeout": 30}]})
             added = True
     if added:
         settings_file.parent.mkdir(parents=True, exist_ok=True)
@@ -895,10 +934,11 @@ def add_hooks(target: Path, events: list[tuple[str, str]]) -> None:
 ENGINE = ["skills/skillgraph/SKILL.md", "skills/skillgraph/.gitignore", "skills/skillgraph/scripts/sg.py",
           "skills/skillgraph/scripts/router.py", "skills/skillgraph/scripts/graph.py",
           "skills/skillgraph/scripts/checks.py",
-          "skills/skillgraph/scripts/stop.py", "skills/skillgraph/scripts/usage.py",
+          "skills/skillgraph/scripts/launch.py", "skills/skillgraph/scripts/state.py", "skills/skillgraph/scripts/stop.py", "skills/skillgraph/scripts/usage.py",
           "skills/skill-architect/SKILL.md",
           "skills/skill-architect/scripts/architect_skills.py", "skills/skill-doctor/SKILL.md",
-          "skills/skill-doctor/.gitignore", "skills/tool-smith/SKILL.md", "skills/hook-plugin/SKILL.md"]
+          "skills/skill-doctor/.gitignore", "skills/review-comments/SKILL.md", "skills/review-comments/.gitignore",
+          "skills/review-comments/scripts/review_comments.py", "skills/tool-smith/SKILL.md", "skills/hook-plugin/SKILL.md"]
 PLUGIN = ".opencode/plugins/skillgraph/index.ts"
 
 
@@ -927,6 +967,8 @@ def install(target: Path) -> str:
     if (target / ".claude" / "skills" / "skillgraph" / "rules.json").is_file():
         events.append(("PreToolUse", "guard"))
     add_hooks(target, events)
+    if "review-comments" not in kept:
+        add_hooks(target, [("SessionStart", "hook")], "review-comments", "review_comments.py")
     print(f"installed into {target}. First study of its skills, sessions and scripts:\n", flush=True)
     engine = str(target / ".claude" / "skills" / "skillgraph" / "scripts" / "sg.py")
     for command in (["review", "--all"], ["tools"]):
@@ -958,6 +1000,11 @@ def main() -> None:
     learn.add_argument("--when", help="regex on a tool call's input: also makes this a rule the guard checks")
     learn.add_argument("--tools", nargs="+", default=["Bash", "PowerShell"], help="with --when: which tools it checks")
     learn.add_argument("--block", action="store_true", help="with --when: refuse the call instead of reminding")
+    amend = sub.add_parser("amend")
+    amend.add_argument("mistake", help="its id")
+    amend.add_argument("what")
+    amend.add_argument("rule")
+    sub.add_parser("forget").add_argument("mistake", help="its id")
     new = sub.add_parser("new")
     new.add_argument("name")
     new.add_argument("what", help="one line: what the tool does")
@@ -968,7 +1015,7 @@ def main() -> None:
     verdict.add_argument("finding", help="the id doctor prints")
     verdict.add_argument("status", choices=["approved", "rejected", "deferred"])
     sub.add_parser("usage").add_argument("--days", type=int, default=7)
-    for name in ("doctor", "eval", "build", "hook", "guard", "stop"):
+    for name in ("doctor", "eval", "build", "hook", "guard", "stop", "state"):
         sub.add_parser(name)
     args = parser.parse_args()
 
@@ -976,16 +1023,25 @@ def main() -> None:
         raise SystemExit(f"unknown skill: {args.skill}")
     if args.command == "learn":
         with MISTAKES.open("a", encoding="utf-8", newline="\n") as ledger:
-            ledger.write(f"- {date.today().isoformat()} {args.what} Rule: {args.rule}\n")
+            ledger.write(f"- {date.today().isoformat()} {one_line(args.what)} Rule: {one_line(args.rule)}\n")
         if args.skill:
             record(args.what, args.skill, 1)
         if args.when:
-            print(f"rule {add_rule(args.when, args.rule, args.block, args.tools)} added to {rel(RULES)}")
+            name = add_rule(args.when, args.rule, args.block, args.tools)
+            remember("rule", f"{name}: {args.rule}")
+            print(f"rule {name} added to {rel(RULES)}")
             add_hooks(ROOT, [("PreToolUse", "guard")])
+        return
+    if args.command == "amend":
+        rewrite_mistake(args.mistake, f"{one_line(args.what)} Rule: {one_line(args.rule)}")
+        return
+    if args.command == "forget":
+        rewrite_mistake(args.mistake, "")
         return
     if args.command == "decide":
         verdicts = json.loads(read(DECISIONS)) if DECISIONS.is_file() else {}
         DECISIONS.write_text(json.dumps(verdicts | {args.finding: args.status}, indent=1) + "\n", encoding="utf-8")
+        remember("verdict", f"{args.finding} {args.status}")
         return
     if args.command == "install":
         print(install(args.target.resolve()))
@@ -1024,6 +1080,10 @@ def main() -> None:
         # Claude Code UserPromptSubmit: stdout joins the context. Silent unless the graph has something.
         sys.stdin.reconfigure(encoding="utf-8")
         prompt = json.load(sys.stdin).get("prompt", "")
+        import launch
+        if asked := re.match(launch.ASKED, prompt):
+            print(launch.reply(asked[1] or ""))
+            return
         if len(words(prompt)) < 3:
             return
         found = brief(load(), prompt[:600])
@@ -1064,6 +1124,9 @@ def main() -> None:
         print(report)
     elif args.command == "summarize":
         print(summarize(graph))
+    elif args.command == "state":
+        import state
+        print(json.dumps(state.collect(graph), ensure_ascii=False))
     elif args.command == "doctor":
         print(doctor(graph))
     elif args.command == "eval":

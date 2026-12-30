@@ -3,6 +3,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import threading
+import webbrowser
 from pathlib import Path
 
 from . import store
@@ -136,6 +138,26 @@ def cmd_up(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_dashboard(args: argparse.Namespace) -> int:
+    try:
+        from .web.dashboard import read_state, serve_dashboard
+    except ImportError:
+        print('the dashboard needs the web extra: pip install "skillgraph-py[web]"', file=sys.stderr)
+        return 2
+    try:
+        read_state(args.repo)
+    except (OSError, RuntimeError) as problem:
+        print(problem, file=sys.stderr)
+        return 2
+    print(f"open http://{args.host}:{args.port}", flush=True)
+    if args.open:
+        later = threading.Timer(2, webbrowser.open, [f"http://{args.host}:{args.port}"])
+        later.daemon = True
+        later.start()
+    serve_dashboard(args.repo, args.host, args.port)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="skillgraph", description="Knowledge compiler for skill repos")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -190,6 +212,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
     p.set_defaults(func=cmd_up)
+
+    p = sub.add_parser("dashboard", help="mistakes, skills, rewards and comments of a repo that has the agent router")
+    p.add_argument("repo", nargs="?", default=".")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--open", action="store_true", help="open the browser once it is serving")
+    p.set_defaults(func=cmd_dashboard)
 
     args = parser.parse_args(argv)
     return args.func(args)

@@ -46,15 +46,20 @@ def contradictions(skills: dict) -> list[str]:
             for a, w, t in sides[0] for b, v, u in sides[1] if w != v and len(a & b) / len(a | b) >= 0.75]
 
 
-def unstated_rules(lessons: list[dict], skills: dict) -> list[str]:
+def unstated(lessons: list[dict], skills: dict) -> list[dict]:
     """A recorded rule that no skill says is a mistake waiting to happen again."""
     paragraphs = [set(words(p)) for skill in skills.values() for p in re.split(r"\n\s*\n", skill["body"])]
     out = []
     for lesson in lessons:
         rule = set(words(lesson["text"].partition("Rule:")[2]))
         if len(rule) >= 3 and max((len(rule & p) / len(rule) for p in paragraphs), default=0) < STATED:
-            out.append(f"rule in no skill: {lesson['text'].partition('Rule:')[2].strip()[:90]} ({lesson['where']})")
+            out.append(lesson)
     return out
+
+
+def unstated_rules(lessons: list[dict], skills: dict) -> list[str]:
+    return [f"rule in no skill: {lesson['text'].partition('Rule:')[2].strip()[:90]} ({lesson['where']})"
+            for lesson in unstated(lessons, skills)]
 
 
 def orphan_scripts(skills: dict, texts: list[str]) -> list[str]:

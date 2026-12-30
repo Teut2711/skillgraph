@@ -206,3 +206,48 @@ def test_rewards_turn_a_route_around(repo: Path) -> None:
     here = repo / ".claude" / "skills" / "skillgraph" / "scripts"
     sg(repo, "reward", ask, "ledger-sync", "1")
     assert subprocess.run(router, cwd=here, capture_output=True, encoding="utf-8").stdout.strip() == "ledger-sync"
+
+
+def state(repo: Path) -> dict:
+    return json.loads(sg(repo, "state").stdout)
+
+
+def rc(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    script = repo / ".claude" / "skills" / "review-comments" / "scripts" / "review_comments.py"
+    return subprocess.run([sys.executable, str(script), *args], capture_output=True, encoding="utf-8")
+
+
+def test_told_mistake_can_be_reworded_and_forgotten(repo: Path) -> None:
+    sg(repo, "learn", "exported twice", "check the flag first")
+    first = state(repo)["mistakes"][0]
+    assert sg(repo, "amend", first["id"], "exported\nthree times", "read the flag").returncode == 0
+    new = state(repo)["mistakes"][0]
+    assert (new["what"], new["rule"]) == ("exported three times", "read the flag")
+    assert sg(repo, "forget", first["id"]).returncode != 0  # the old id no longer names a row
+    sg(repo, "forget", new["id"])
+    after = state(repo)
+    assert after["mistakes"] == [] and any(row["kind"] == "forgotten" for row in after["history"])
+
+
+def test_comment_follows_its_lines_and_waits_for_a_yes(repo: Path) -> None:
+    file = ".agents/skills/ledger-sync/SKILL.md"
+    key = rc(repo, "add", "ledger-sync", "explain this", "--file", file, "--lines", "6").stdout.strip()
+    page_file = repo / file
+    page_file.write_text(
+        page_file.read_text(encoding="utf-8").replace("## Sync", "new line\n\n## Sync"), encoding="utf-8"
+    )
+    assert f'{file}:8-8 "## Sync": explain this' in rc(repo, "hook").stdout
+    assert key in sg(repo, "brief", "sync the ledger").stdout
+    rc(repo, "answer", key, "explained")
+    said = rc(repo, "hook").stdout
+    assert "Ask the user whether to resolve" in said and "answered: explained" in said
+    rc(repo, "resolve", key)
+    assert rc(repo, "hook").stdout == "" and state(repo)["comments"] == []
+    assert any(row["kind"] == "comment" for row in state(repo)["history"])
+    assert rc(repo, "add", "ledger-sync", "x", "--file", file, "--lines", "999").returncode != 0
+
+
+def test_install_adds_the_comment_hook_once(repo: Path) -> None:
+    subprocess.run([sys.executable, str(ENGINE), "install", str(repo)], check=True, capture_output=True)
+    hooks = json.loads((repo / ".claude" / "settings.json").read_text(encoding="utf-8"))["hooks"]
+    assert [len(hooks[e]) for e in ("SessionStart", "UserPromptSubmit", "Stop", "SessionEnd")] == [1, 1, 1, 1]

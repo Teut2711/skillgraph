@@ -29,7 +29,7 @@ CST/AST (per file, real parser)  ->  skill tree (merged, stable IDs)  ->  graph 
 **A small set of skills and scripts that creates and manages more skills over time**, from recorded mistakes, rewards and
 repeated work, so you do not correct your agent twice for the same thing. A second, standalone part of this repo: on every prompt it names the skill, section and past mistake worth reading. **The installer sets up what it needs**: it installs
 [uv](https://docs.astral.sh/uv/) for your user if missing, creates `.claude/skills/skillgraph/.venv` (Python 3.12, PyYAML)
-and adds the base skills (`skillgraph`, `skill-doctor`, `skill-architect`, `tool-smith`, `hook-plugin`), their scripts,
+and adds the base skills (`skillgraph`, `skill-doctor`, `skill-architect`, `tool-smith`, `hook-plugin`, `review-comments`), their scripts,
 and the hooks. Your repo's own environment is not touched. From your repo root:
 
 ```bash
@@ -37,8 +37,8 @@ curl -fsSL https://raw.githubusercontent.com/Teut2711/skillgraph/master/router/i
 ```
 
 It then reads the `.claude` folder, the Claude Code sessions and the scripts of the repo it was run in, and reports
-what it found. Nothing to configure. This copies the engine and adds two hooks to `.claude/settings.json` (Claude Code): `UserPromptSubmit` for the
-brief and `SessionEnd` for the review. Both read that repo's Claude Code transcripts and memory on your machine;
+what it found. Nothing to configure. This copies the engine and adds four hooks to `.claude/settings.json` (Claude Code): `SessionStart` for your
+comments, `UserPromptSubmit` for the brief, `Stop` for learning and the token report, `SessionEnd` for the review. They read that repo's Claude Code transcripts and memory on your machine;
 what they learn stays there, gitignored. opencode gets a
 `skillgraph_brief` tool. Run it again to update; your own rows, mistakes and settings are kept.
 
@@ -62,6 +62,36 @@ flowchart LR
 | `usage --days 7` | token report: by kind, day and session, what loads every time, what to change |
 | `doctor`, `eval` | routing health and accuracy on your own prompts |
 
+### Dashboard
+
+See and correct what it learned without knowing the folders. From your repo root:
+
+Type this in Claude Code. The prompt hook handles it, so no model is called and it costs no tokens:
+
+```text
+/skillgraph dashboard          # starts it and opens your browser
+/skillgraph dashboard stop
+```
+
+From a terminal instead:
+
+```bash
+uvx --from "skillgraph-py[web] @ git+https://github.com/Teut2711/skillgraph" skillgraph dashboard .
+# open http://127.0.0.1:8000
+```
+
+| Page | Shows | You can |
+|---|---|---|
+| Mistakes | your corrections, their rules, and whether a skill states them | record, edit, forget, comment |
+| Skills | every skill, newest first: where it came from, its text and files | select a range of lines and comment |
+| Comments | what you asked and what the agent answered | comment, resolve |
+| Problems | what the doctor found | mark to fix, later, not a problem; comment |
+| Rewards, Tokens, History | which skill worked for what, token use, what was added when | filter |
+
+Comments work like a code review: the skill `review-comments` gives the agent the file, line range and your words at the
+start of its next session; it answers, and asks you before resolving. It runs on your machine only and shows your prompts, so do not open it to a network. FastAPI and ReactPy, no
+JavaScript build.
+
 On first run it maps the repo (folders, languages, CLIs, READMEs) into `skill-doctor/REPO.md`, and each session end
 rewrites it with what was learned. That file and the logs are gitignored.
 
@@ -69,7 +99,7 @@ rewrites it with what was learned. That file and the logs are gitignored.
 
 | Ships | Grows in your repo |
 |---|---|
-| `.claude/`: hooks, five base skills and their scripts | new skills, asked for at a stop when work repeats |
+| `.claude/`: hooks, six base skills and their scripts | new skills, asked for at a stop when work repeats |
 | `.opencode/`: a plugin that injects the brief, with `brief` and `reward` tools | `mistakes.md`, `rules.json`, rewards, routing rows |
 | `install.sh`: `uv` and a private Python environment | `REPO.md`, what it has understood of the project |
 
@@ -141,7 +171,7 @@ skillgraph context my.skill "how do I revert a failed migration" --budget 1500
 skillgraph up my.skill --port 8000              # scan + serve the UI in one shot
 ```
 
-`skillgraph --help` lists all commands: `init, scan, check, report, query, explain, context, serve, up`.
+`skillgraph --help` lists all commands: `init, scan, check, report, query, explain, context, serve, up, dashboard`.
 
 ## Web UI (FastAPI + ReactPy)
 
