@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections import Counter
 from datetime import datetime
@@ -25,10 +26,21 @@ def text_size(content: str | list | None) -> int:
     return len(content or "")
 
 
+def briefed(row: dict) -> tuple[list[str], int]:
+    """The skills a brief put into the context, and its size."""
+    held = row.get("attachment") or {}
+    if held.get("type") not in {"hook_success", "hook_additional_context"}:
+        return [], 0
+    text = held.get("content") or held.get("stdout") or ""
+    text = "\n".join(map(str, text)) if isinstance(text, list) else str(text)
+    return (re.findall(r"^skill ([\w:-]+)", text, re.M), len(text)) if text.startswith("skillgraph (") else ([], 0)
+
+
 def study(file: Path, since: float) -> dict:
     """One transcript. A reply is stored as several rows repeating one usage block, so count each message id once."""
     calls: dict[str, tuple[str, dict]] = {}
     title, names, outputs, skills = "", {}, Counter(), Counter()
+    offers, waiting, last = [], {}, None  # briefs; offered skills not opened yet; the brief before (some are stored twice)
     for line in file.open(encoding="utf-8", errors="replace"):
         try:
             row = json.loads(line)
@@ -36,6 +48,11 @@ def study(file: Path, since: float) -> dict:
             continue  # the last line of a session still being written
         stamp = row.get("timestamp")
         when = datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone() if stamp else None
+        offered, size = briefed(row)
+        if size and when and when.timestamp() >= since and (offered, size) != last:
+            last = (offered, size)
+            offers.append({"day": when.date().isoformat(), "size": size, "skills": len(offered), "opened": 0})
+            waiting |= {name.split(":")[-1]: offers[-1] for name in offered}
         message = row.get("message")
         if not isinstance(message, dict) or not when or when.timestamp() < since:
             continue
@@ -46,13 +63,17 @@ def study(file: Path, since: float) -> dict:
         for part in parts:
             if part.get("type") == "tool_use":
                 names[part["id"]] = part["name"]
+                given = part.get("input", {})
+                opened = {str(given.get("skill", "")).split(":")[-1], *re.findall(r"skills[/\\]+([\w-]+)[/\\]", json.dumps(given))}
+                for name in opened & waiting.keys():
+                    waiting.pop(name)["opened"] += 1
                 if part["name"] == "Skill":
                     skills[str(part.get("input", {}).get("skill", "")).split(":")[-1]] += 1
             elif part.get("type") == "tool_result":
                 outputs[names.get(part.get("tool_use_id"), "other")] += text_size(part.get("content"))
             elif part.get("type") == "text" and row.get("type") == "user" and not title and not row.get("isMeta"):
                 title = " ".join(sg.INJECTED.sub(" ", part["text"]).split())[:70]
-    return {"calls": list(calls.values()), "title": title, "outputs": outputs, "skills": skills}
+    return {"calls": list(calls.values()), "title": title, "outputs": outputs, "skills": skills, "offers": offers}
 
 
 def standing(graph: dict) -> list[tuple[int, str]]:
@@ -115,6 +136,12 @@ def report(graph: dict, days: int) -> str:
                      if name in graph["skills"]), reverse=True)[:8]
     out += ["## Skills loaded (estimated)", ""]
     out += table("tokens | loads | skill", [f"{size:,} | {n} | {name}" for size, n, name in loaded])
+    days_offered: dict[str, Counter] = {}
+    for offer in (offer for session in sessions for offer in session["offers"]):
+        days_offered.setdefault(offer["day"], Counter()).update({k: v for k, v in offer.items() if k != "day"} | {"briefs": 1})
+    out += ["## Briefs: are the suggested skills opened?", ""]
+    out += table("day | briefs | tokens | skills suggested | opened", [
+        f"{day} | {c['briefs']} | {tokens(c['size']):,} | {c['skills']} | {c['opened']}" for day, c in sorted(days_offered.items())])
     advice = []
     if base[0][0] > 4000:
         advice.append(f"- `{base[0][1]}` is about {base[0][0]:,} tokens in every call: move detail into skills.")

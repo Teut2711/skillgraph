@@ -29,7 +29,8 @@ size. In Claude Code a wrong command or repo name is answered with the one to ty
 
 ## Loop
 
-1. **Before**: `$SG brief "<the user's words>"`. Open only the named sections. The hook does this on every prompt.
+1. **Before**: `$SG brief "<the user's words>"`. Open only the named sections. The hook does this on every prompt,
+   and says each thing once per session (again after a compaction).
 2. **After a correction**: `$SG learn "<what went wrong>" "<rule>" --skill <right skill>`. Later briefs show it.
 3. **Route feedback**: `$SG reward "<task words>" <skill> 1` (worked) or `-1` (detour). Counts half as much after two months.
 4. **Tools**: `$SG tools` lists commands typed again and again and problems that recur. Pick one, then

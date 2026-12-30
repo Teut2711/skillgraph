@@ -12,7 +12,13 @@ from collections import Counter
 FILLER = frozenset("""a an and are as at be been but by can could did do does for from get give has have how i if in
 into is it its just let me my need not now of on one or our please should so some that the their them then there
 these they thing this to too us use used using want was we what when where which who why will with would you your
-skill agent""".split())
+skill agent
+about above after already also always am any anything because before being below best better between both came come
+dont doesnt didnt cant isnt arent wasnt each else even ever every few fine first gonna good great hello her here hey hi
+him his hmm ill im into ive last later lets like little lot lots many maybe more most much never nice no nope nothing oh
+ok okay old once only other others over own please quite rather really rest right said same saw seem seems she since
+something soon still such sure than thanks thats through too under until up upon very wanna wants way well went were
+while without wrong yeah yes yet actually basically believe big bit guess pretty simple simply""".split())
 # How much one occurrence counts, by where it appears. Example requests are the closest thing to what a user types.
 WEIGHTS = {"examples": 5.0, "name": 3.0, "description": 2.0, "headings": 1.0, "scripts": 0.5, "body": 0.08}
 SATURATION = 1.4    # BM25 k1: how quickly repeats of a word stop counting

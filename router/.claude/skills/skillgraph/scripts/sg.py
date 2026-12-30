@@ -1003,6 +1003,34 @@ def guard(event: dict) -> tuple[list[str], bool]:
     return said, blocked
 
 
+def fresh(lines: list[str], session: str) -> list[str]:
+    """What this session was not told yet: half of all suggestions were repeats of one already in its context."""
+    if not session:
+        return lines
+    seen = json.loads(read(SEEN)) if SEEN.is_file() else {}
+    told = set(seen.get(session, []))
+    out, kept, named = [], False, False
+    for line in lines:
+        kind = line.split()[0] if line.strip() else ""
+        if not line.startswith(" "):  # an indented line belongs to the one above
+            key = f"skill:{line.split()[1]}" if kind == "skill" else fingerprint(line)[:8]
+            # Scripts and linked skills are about the skill named above them.
+            kept = key not in told and (named or kind not in {"run", "also"})
+            named = named or (kept and kind == "skill")
+            told.add(key)
+        if kept:
+            out.append(line)
+    SEEN.write_text(json.dumps(dict(list((seen | {session: sorted(told)}).items())[-20:])), encoding="utf-8")
+    return out
+
+
+def forget_told(session: str) -> None:
+    """After a compaction the earlier briefs and rules are gone from the context, so they may be told again."""
+    seen = json.loads(read(SEEN)) if SEEN.is_file() else {}
+    if seen.pop(session, None) is not None:
+        SEEN.write_text(json.dumps(seen), encoding="utf-8")
+
+
 def add_rule(when: str, say: str, block: bool, tools: list[str]) -> str:
     re.compile(when)
     kept = rules()
@@ -1224,7 +1252,10 @@ def main() -> None:
     if args.command == "hint":
         # Claude Code SessionStart: one tip shown to the user, never added to the context.
         sys.stdin.reconfigure(encoding="utf-8")
-        if json.load(sys.stdin).get("source") in ("startup", "clear"):
+        event = json.load(sys.stdin)
+        if event.get("source") == "compact":
+            forget_told(str(event.get("session_id", "")))
+        if event.get("source") in ("startup", "clear"):
             import launch
             print(json.dumps({"systemMessage": f"skillgraph tip: {random.choice(launch.TIPS)}"}, ensure_ascii=False))
         return
@@ -1244,8 +1275,8 @@ def main() -> None:
             return
         near = repos.near(prompt, event.get("cwd", ""), event.get("transcript_path", ""), ROOT, INNER)
         found = brief(load(), prompt[:600], near)
-        lines = [] if found == "skill: no match, search normally" else found.splitlines()
-        lines += memories(prompt[:600])
+        lines = [line for line in found.splitlines() if not line.startswith("skill: no match")]
+        lines = fresh(lines + memories(prompt[:600]), str(event.get("session_id", "")))
         if lines:
             print("skillgraph (open only what is named here, then act):\n" + "\n".join(lines))
         return

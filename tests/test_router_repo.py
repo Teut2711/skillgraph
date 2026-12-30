@@ -537,3 +537,35 @@ def test_doctor_on_one_repo_or_skill(repo: Path) -> None:
     assert all("ledger-sync" in line for line in one if line != "no findings")
     assert sg(repo, "doctor", "main").stdout.splitlines() == everything
     assert "No repo or skill" in sg(repo, "doctor", "nowhere").stderr
+
+
+def test_a_suggestion_is_made_once_per_session_until_compaction(repo: Path) -> None:
+    def ask(session: str) -> str:
+        return sg(repo, "hook", stdin=json.dumps({"prompt": "billing invoice export steps", "session_id": session})).stdout
+
+    assert "skill billing-invoice-export" in ask("one")
+    assert ask("one") == ""
+    assert "skill billing-invoice-export" in ask("two")
+    sg(repo, "hint", stdin=json.dumps({"source": "compact", "session_id": "one"}))
+    assert "skill billing-invoice-export" in ask("one")
+
+
+@pytest.mark.parametrize("typed", ["yes that is right, very good", "no, it is fine already"])
+def test_small_talk_gets_no_brief(repo: Path, typed: str) -> None:
+    assert sg(repo, "hook", stdin=json.dumps({"prompt": typed})).stdout == ""
+
+
+def test_usage_counts_suggested_and_opened_skills(repo: Path, tmp_path: Path) -> None:
+    code = (
+        "import json,sys,usage;from pathlib import Path;"
+        "f=usage.study(Path(sys.argv[1]),0);print(json.dumps(f['offers']))"
+    )
+    now = datetime.now(timezone.utc).isoformat()
+    brief = {"type": "hook_success", "content": "skillgraph (open only):\nskill a-one  x\nskill b-two  y"}
+    use = {"type": "tool_use", "id": "1", "name": "Read", "input": {"file_path": "C:\\r\\.claude\\skills\\a-one\\SKILL.md"}}
+    rows = [{"timestamp": now, "attachment": brief}, {"timestamp": now, "type": "assistant", "message": {"content": [use]}}]
+    log = tmp_path / "log.jsonl"
+    log.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    scripts = repo / ".claude" / "skills" / "skillgraph" / "scripts"
+    done = subprocess.run([sys.executable, "-c", code, str(log)], cwd=scripts, capture_output=True, encoding="utf-8")
+    assert [(o["skills"], o["opened"]) for o in json.loads(done.stdout)] == [(2, 1)]
