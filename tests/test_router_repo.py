@@ -1,6 +1,7 @@
 """The agent router on a repo with nested skills, pointer stubs and its own skill-doctor."""
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -22,7 +23,10 @@ def page(name: str, description: str, body: str) -> str:
 
 
 @pytest.fixture
-def repo(tmp_path: Path) -> Path:
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    # Skills in the home folder join every ranking: without this the tests depend on whose machine runs them.
+    for variable in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(variable, str(tmp_path / "home"))
     real = tmp_path / ".agents" / "skills"
     write(
         real / "billing" / "invoice-export" / "SKILL.md",
@@ -196,7 +200,7 @@ def test_stop_warns_the_user_once_about_a_heavy_session(repo: Path, tmp_path: Pa
 
 
 def test_rewards_turn_a_route_around(repo: Path) -> None:
-    ask = "square up yesterday"
+    ask = "zibble quorp yesterday"
     assert "skill ledger-sync" not in sg(repo, "brief", ask).stdout
     router = [
         sys.executable,
@@ -251,3 +255,75 @@ def test_install_adds_the_comment_hook_once(repo: Path) -> None:
     subprocess.run([sys.executable, str(ENGINE), "install", str(repo)], check=True, capture_output=True)
     hooks = json.loads((repo / ".claude" / "settings.json").read_text(encoding="utf-8"))["hooks"]
     assert [len(hooks[e]) for e in ("SessionStart", "UserPromptSubmit", "Stop", "SessionEnd")] == [1, 1, 1, 1]
+
+
+def test_correction_sent_while_the_agent_worked_is_told_once(repo: Path, tmp_path: Path) -> None:
+    session = tmp_path / "live.jsonl"
+    typed = {"type": "user", "message": {"content": "export the invoices"}}
+    queued = {"type": "queued_command", "prompt": "hey we dont need find pod", "origin": {"kind": "human"}}
+    rows = [typed, {"type": "attachment", "attachment": queued}]
+    session.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    said = sg(repo, "stop", stdin=json.dumps({"transcript_path": str(session)})).stdout
+    assert "hey we dont need find pod" in said
+    assert "find pod" not in sg(repo, "stop", stdin=json.dumps({"transcript_path": str(session)})).stdout
+    again = {"type": "attachment", "attachment": queued | {"prompt": "no, i said the other one"}}
+    session.write_text("\n".join(map(json.dumps, [*rows, again])), encoding="utf-8")
+    assert "the other one" in sg(repo, "stop", stdin=json.dumps({"transcript_path": str(session)})).stdout
+
+
+def test_the_repos_name_and_two_shared_words_are_not_enough(repo: Path) -> None:
+    sg(repo, "learn", "invoice export ran twice", "check the lock file first")
+    assert "past  [mistake]" in sg(repo, "brief", "the invoice export ran again").stdout
+    assert "past  [mistake]" not in sg(repo, "brief", "check the weather").stdout
+    named = " ".join(re.split(r"[^A-Za-z0-9]+", repo.name))
+    assert "skill billing" not in sg(repo, "brief", f"{named} is a user").stdout
+
+
+@pytest.mark.parametrize(
+    ("said", "corrects"),
+    [
+        ("hey we dont need find pod", True),
+        ("i said to copy the architecture and features", True),
+        ("no no, do work in skillgraph", True),
+        ("nahi, yeh wala", True),
+        ("yeh galat hai", True),
+        ("i meant the other repo", True),
+        ("yes commit push skillgraph", False),
+        ("nice", False),
+        ("try again the url, i changed the wifi", False),
+    ],
+)
+def test_what_counts_as_a_correction(said: str, corrects: bool) -> None:
+    code = "import sg, sys; print(bool(sg.PUSHBACK.search(sys.argv[1])))"
+    done = subprocess.run([sys.executable, "-c", code, said], cwd=ENGINE.parent, capture_output=True, encoding="utf-8")
+    assert done.stdout.strip() == str(corrects)
+
+
+def test_a_suggested_skill_earns_half(repo: Path, tmp_path: Path) -> None:
+    code = (
+        "import sg, sys, json; from pathlib import Path; sg.route = lambda *a, **k: ['ledger-sync']; "
+        "sg.review(sg.load(), [Path(sys.argv[1])]); print(sg.LOG.read_text(), end='')"
+    )
+    calls = [
+        {"type": "tool_use", "id": str(i), "name": "Skill", "input": {"skill": name}}
+        for i, name in enumerate(["ledger-sync", "billing-invoice-export"])
+    ]
+    rows = [
+        {"type": "user", "message": {"content": "sync the ledger"}},
+        {"type": "assistant", "message": {"content": calls}},
+    ]
+    session = tmp_path / "s.jsonl"
+    session.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    here = repo / ".claude" / "skills" / "skillgraph" / "scripts"
+    done = subprocess.run([sys.executable, "-c", code, str(session)], cwd=here, capture_output=True, encoding="utf-8")
+    scores = {row["skill"]: row["score"] for row in map(json.loads, done.stdout.splitlines())}
+    assert scores == {"ledger-sync": 0.5, "billing-invoice-export": 1}
+
+
+def test_a_file_as_new_as_the_index_rebuilds_it(repo: Path) -> None:
+    sg(repo, "build")
+    data = repo / ".claude" / "skills" / "skillgraph"
+    sg(repo, "learn", "exported the invoices twice", "check the lock file first")
+    same = (data / "graph.json").stat().st_mtime_ns
+    os.utime(data / "mistakes.md", ns=(same, same))
+    assert "lock file" in sg(repo, "brief", "export the invoices twice").stdout

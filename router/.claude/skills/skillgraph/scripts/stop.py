@@ -29,9 +29,10 @@ def candidates(graph: dict, transcript: Path, memory: dict) -> list[tuple[str, s
     session, history = transcript.stem, sg.turns(transcript)
     out = []
     # A correction is worth most: it is the mistake that will otherwise happen again.
-    pushed = [t["said"][:120] for n, t in enumerate(history) if n and sg.PUSHBACK.search(t["said"])]
+    pushed = [said[:120] for _, said in sg.corrections(history)]
     if pushed:
-        out.append((f"pushback:{session}", "The user corrected you this session: " + " | ".join(f'"{p}"' for p in pushed[-3:])
+        # Keyed by the latest one: a later correction is asked about again, the same one never twice.
+        out.append((f"pushback:{session}:{sg.fingerprint(pushed[-1])[:6]}", "The user corrected you this session: " + " | ".join(f'"{p}"' for p in pushed[-3:])
                     + '. For each real mistake run: sg.py learn "<what went wrong>" "<rule>" [--skill <name>] '
                     "[--when <regex on the command> [--block]]."))
     # Counts are cumulative per session, so a later stop replaces this session's number, never adds to it.

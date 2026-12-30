@@ -70,6 +70,7 @@ RULES = DATA / "rules.json"
 SEEN = DATA / "seen.json"
 DECISIONS = DATA / "decisions.json"
 HISTORY = DATA / "history.jsonl"
+SUGGESTED = 0.5  # reward for opening a skill the brief had named
 # A script whose path or first lines name a change is shown with a warning, not as something to just run.
 MUTATES = re.compile(r"(?<![a-z])(delete|truncate|drop|destroy|wipe|reset|restart|rollout|deploy|apply|push|kill|purge|migrate|backfill)(?![a-z])", re.I)
 DEFAULTS = {"skill_roots": [".claude/skills", ".agents/skills", "~/.claude/skills"],
@@ -354,18 +355,19 @@ def build() -> dict:
 
 
 def load() -> dict:
-    if GRAPH.is_file() and max(f.stat().st_mtime for f in [*inputs(), Path(__file__)]) <= GRAPH.stat().st_mtime:
+    # Strictly older: Linux may give a file written right after the graph the very same timestamp.
+    if GRAPH.is_file() and max(f.stat().st_mtime for f in [*inputs(), Path(__file__)]) < GRAPH.stat().st_mtime:
         return json.loads(read(GRAPH))
     return build()
 
 
-def idf_rank(query: str, items: list[dict], key: str) -> list[tuple[float, dict]]:
-    """Share of the query's information (idf mass) that each item covers; an item sharing one word scores 0."""
+def idf_rank(query: str, items: list[dict], key: str, need: int = 2) -> list[tuple[float, dict]]:
+    """Share of the query's information (idf mass) that each item covers; an item sharing fewer than `need` words scores 0."""
     bags = [set(words(item[key])) for item in items]
     seen = Counter(t for bag in bags for t in bag)
     weight = {t: math.log(1 + len(bags) / (1 + seen[t])) for t in words(query)}
     total = sum(weight.values()) or 1.0
-    need = min(2, len(weight))
+    need = min(need, len(weight))
     scored = [(sum(weight[t] for t in weight if t in bag) / total if len(weight.keys() & bag) >= need else 0.0, item)
               for bag, item in zip(bags, items)]
     return sorted(scored, key=lambda pair: -pair[0])
@@ -378,6 +380,14 @@ def compounds(graph: dict, query: str) -> str:
     return " ".join(name for name in graph["skills"] if name.replace("-", "") in joined)
 
 
+def told(graph: dict, text: str) -> set[str]:
+    """The words that can tell skills apart. The repo's own name is in half its skills, so it says nothing."""
+    own = set(words(re.sub(r"[^A-Za-z0-9]", " ", ROOT.name)))
+    if any(set(words(name.replace("-", " "))) == own for name in graph["skills"]):
+        return set(words(text))
+    return set(words(text)) - own
+
+
 def route(graph: dict, query: str, top: int = 3, router: Router | None = None) -> list[str]:
     """Best first; empty when no skill shares enough words to be worth reading."""
     if not words(query) or not graph["skills"]:
@@ -387,7 +397,7 @@ def route(graph: dict, query: str, top: int = 3, router: Router | None = None) -
     lexical = router.lexical(query)
     scores = router.rank(query)
     ranked = list(scores)
-    asked = set(words(query))
+    asked = told(graph, query)
 
     owners: dict[str, set[str]] = {}
     for task in graph["tasks"]:
@@ -443,7 +453,7 @@ def brief(graph: dict, query: str) -> str:
     out = out or ["skill: no match, search normally"]
     out += [f"doc   {d['file']}" for score, d in idf_rank(query, graph["docs"], "text")[:2] if score >= (0.4 if d["file"].endswith("/") else 0.55)]
     out += [f"past  [{x['state']}] {x['text'][:110]}  {x['where']}"
-            for score, x in idf_rank(query, graph["lessons"], "text")[:3]
+            for score, x in idf_rank(" ".join(told(graph, query)), graph["lessons"], "text", need=3)[:3]
             if score >= (0.25 if x["state"] == "mistake" else 0.35)]
     # With no skill matched, loose word overlap with old lessons is noise; recorded mistakes still show.
     return "\n".join(out if routed else [out[0], *[line for line in out[1:] if line.startswith(("doc", "past  [mistake]"))]])
@@ -654,7 +664,9 @@ def progress(history: list) -> str:
 
 
 TRIVIAL = re.compile(r"^(ls|cd|cat|echo|head|tail|wc|grep|sed|pwd|sleep|find|cp|mv|mkdir|rm|git|for|Get-\w+|Start-\w+)\b")
-PUSHBACK = re.compile(r"^(no\b|nope\b|not (that|this)|wrong\b|stop\b|why\b|dont\b|don't\b)|\b(i (said|told)|you (didnt|didn't|forgot|missed)|"
+# English and Hinglish, as people type while annoyed.
+PUSHBACK = re.compile(r"^(?:hey,? )?(no\b|nope\b|nahi+n?\b|galat\b|mat karo\b|not (that|this)|wrong\b|stop\b|why\b|dont\b|don't\b)|\b(i (said|told)|you (didnt|didn't|forgot|missed)|we (dont|don't|do not) need|"
+                      r"i meant|that'?s (wrong|not)|u (didnt|forgot|missed)|galat hai|phir se|aisa nahi|"
                       r"(?<!try )again\b|cant see|can't see|not working|that is why|thats why)", re.I)
 INJECTED = re.compile(r"<(system-reminder|task-notification|agent-message|(?:local-)?command-\w+)\b.*?</\1[^>]*>", re.S)
 
@@ -665,6 +677,11 @@ def turns(file: Path) -> list[dict]:
     calls: dict[str, dict] = {}
     for line in file.open(encoding="utf-8", errors="replace"):
         row = json.loads(line)
+        queued = row.get("attachment") or {}
+        if out and queued.get("type") == "queued_command" and (queued.get("origin") or {}).get("kind") == "human":
+            # Kept inside the running turn: a new turn would renumber the ones rewards are keyed by.
+            out[-1].setdefault("added", []).append(" ".join(str(queued.get("prompt", "")).split())[:400])
+            continue
         content = row.get("message", {}).get("content")
         if row.get("isMeta") or row.get("isSidechain") or content is None:
             continue
@@ -689,6 +706,12 @@ def turns(file: Path) -> list[dict]:
             elif part.get("type") == "tool_result" and part.get("is_error") and part.get("tool_use_id") in calls:
                 calls[part["tool_use_id"]]["failed"] = True
     return out
+
+
+def corrections(history: list[dict]) -> list[tuple[int, str]]:
+    """(turn, what the user said) wherever they pushed back, mid-turn messages included."""
+    return [(n, said) for n, turn in enumerate(history)
+            for said in [*([turn["said"]] if n else []), *turn.get("added", [])] if PUSHBACK.search(said)]
 
 
 def command_fixes(history: list[dict]) -> list[tuple[str, str]]:
@@ -720,7 +743,9 @@ def review(graph: dict, files: list[Path]) -> str:
             if opened and len(words(turn["said"])) >= 2:
                 named = route(graph, turn["said"])
                 # The opened skill was right; a first pick that was passed over was a detour.
-                outcomes = [(s, 1) for s in opened] + ([(named[0], -1)] if named and named[0] not in opened else [])
+                # A skill the brief itself put forward proves less than one the agent found: it must not feed itself.
+                outcomes = [(s, SUGGESTED if s in named else 1) for s in opened]
+                outcomes += [(named[0], -1)] if named and named[0] not in opened else []
                 for skill, score in outcomes:
                     key = f"{file.stem}:{number}:{skill}"
                     if key not in seen:
@@ -728,8 +753,9 @@ def review(graph: dict, files: list[Path]) -> str:
                         record(turn["said"][:200], skill, score, key)
                 if named and named[0] not in opened:
                     detours.append(f"- router said {named[0]}, agent used {', '.join(opened)}: {turn['said'][:80]}")
-            if number and PUSHBACK.search(turn["said"]):
-                pushed.append(f"- \"{turn['said'][:120]}\" (after: \"{history[number - 1]['said'][:60]}\")")
+        for number, said in corrections(history):
+            before = history[number - 1]["said"] if number else history[number]["said"]
+            pushed.append(f"- \"{said[:120]}\" (after: \"{before[:60]}\")")
         for wrong, right in command_fixes(history):
             entry = fixes.setdefault(f"{wrong} => {right}", [])
             if file.stem not in entry:

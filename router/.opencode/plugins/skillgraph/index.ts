@@ -9,6 +9,7 @@ import { promisify } from "node:util"
 
 const launch = promisify(execFile)
 const ENGINE = join(".claude", "skills", "skillgraph", "scripts", "sg.py")
+const COMMENTS = join(".claude", "skills", "review-comments", "scripts", "review_comments.py")
 
 /** The nearest folder, from `from` upwards, that has the engine installed. */
 const installedAt = (from: string): string | undefined => {
@@ -44,12 +45,25 @@ export default {
       }
     }
 
+    /** Comments left in the dashboard, the opencode side of the SessionStart hook. */
+    const comments = async (): Promise<string> => {
+      if (!existsSync(join(repo, COMMENTS))) return ""
+      try {
+        const options = { cwd: repo, env: { ...process.env, PYTHONUTF8: "1" }, timeout: 30_000, windowsHide: true }
+        return (await launch(interpreter(repo), [COMMENTS, "hook"], options)).stdout.trim()
+      } catch {
+        return ""
+      }
+    }
+
     // Context injection, the opencode side of the UserPromptSubmit hook: brief on each prompt, add it to each call.
     if (ctx.session?.hook) {
       const briefs = new Map<string, string>()
+      const notes = new Map<string, string>() // read once, at a session's first prompt
       await ctx.session.hook("prompt", async (event: any) => {
         const task = String(event?.prompt?.text ?? "").trim()
         briefs.delete(event.sessionID)
+        if (!notes.has(event.sessionID)) notes.set(event.sessionID, (await comments()).slice(0, 4000))
         if (task.startsWith("/") || task.split(/\s+/).length < 3) return
         const { content, ok } = await ask({ task: task.slice(0, 600) })
         // Never inject our own failure; doc and past-mistake lines still count when no skill matched.
@@ -58,6 +72,8 @@ export default {
       await ctx.session.hook("context", (event: any) => {
         const brief = briefs.get(event.sessionID)
         if (brief) event.system.push({ type: "text", text: `skillgraph (open only what is named here):\n${brief}` })
+        const note = notes.get(event.sessionID)
+        if (note) event.system.push({ type: "text", text: note })
       })
     }
 
