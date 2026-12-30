@@ -569,3 +569,23 @@ def test_usage_counts_suggested_and_opened_skills(repo: Path, tmp_path: Path) ->
     scripts = repo / ".claude" / "skills" / "skillgraph" / "scripts"
     done = subprocess.run([sys.executable, "-c", code, str(log)], cwd=scripts, capture_output=True, encoding="utf-8")
     assert [(o["skills"], o["opened"]) for o in json.loads(done.stdout)] == [(2, 1)]
+
+
+def test_only_a_changed_skill_is_indexed_again(repo: Path) -> None:
+    code = (
+        "import json,sg,router;done=[];real=router.weigh;"
+        "sg.weigh=lambda n,s:(done.append(n),real(n,s))[1];g=sg.build();"
+        "again={n:real(n,s) for n,s in g['skills'].items()};"
+        "print(json.dumps([done,all(dict(again[n])==dict(s['bag']) for n,s in g['skills'].items())]))"
+    )
+    scripts = repo / ".claude" / "skills" / "skillgraph" / "scripts"
+
+    def build() -> list:
+        done = subprocess.run([sys.executable, "-c", code], cwd=scripts, capture_output=True, encoding="utf-8")
+        return json.loads(done.stdout)
+
+    build()
+    assert build() == [[], True]
+    write(repo / ".agents" / "skills" / "ledger-sync" / "SKILL.md", page("ledger-sync", "Sync the walrus", "## Sync"))
+    assert build() == [["ledger-sync"], True]
+    assert "skill ledger-sync" in sg(repo, "brief", "sync the walrus").stdout

@@ -50,7 +50,7 @@ import checks
 import repos
 from graph import activate, edges
 
-from router import Router, words
+from router import Router, fields, weigh, words
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "review-comments" / "scripts"))
 try:
@@ -281,9 +281,9 @@ def outcomes() -> list[dict]:
     return out
 
 
-def inputs() -> list[Path]:
+def inputs(folders: dict[str, Path]) -> list[Path]:
     files = [CONFIG, LOG, FIXES, ROOT / ".gitmodules", *kept("curated.json"), *kept("mistakes.md"), *problem_files(), *lesson_files()]
-    for folder in skill_dirs().values():
+    for folder in folders.values():
         files += [folder / "SKILL.md", *folder.glob("scripts/*"), *folder.glob("memories/*.md"),
                   *folder.glob("reference/*.md")]
     for folder in DOC_DIRS:
@@ -315,7 +315,20 @@ def tracked(*patterns: str) -> list[str]:
     return out
 
 
-def repo_map() -> list[dict]:
+def is_cli(name: str, known: dict) -> bool:
+    """Does this Python file take subcommands? Remembered in `known` until the file changes."""
+    try:
+        now = (ROOT / name).stat()
+    except OSError:
+        known.pop(name, None)
+        return False
+    stamp = [now.st_mtime_ns, now.st_size]
+    if known.get(name, [None])[0] != stamp:
+        known[name] = [stamp, "add_subparsers(" in read(ROOT / name)]
+    return known[name][1]
+
+
+def repo_map(clis: dict) -> list[dict]:
     """What any repo looks like, derived each build: top folders with their languages, manifests, CLIs, README."""
     manifests = {"package.json", "pyproject.toml", "Cargo.toml", "go.mod", "Makefile", "docker-compose.yaml",
                  "docker-compose.yml", "build.gradle.kts", "pom.xml", "Gemfile"}
@@ -331,7 +344,7 @@ def repo_map() -> list[dict]:
             entry["kinds"][path.suffix[1:]] += 1
         if path.name in manifests:
             entry["has"].add(path.name)
-        if path.suffix == ".py" and (ROOT / path).is_file() and "add_subparsers(" in read(ROOT / path):
+        if path.suffix == ".py" and is_cli(name, clis):
             entry["has"].add(f"CLI {name}")
         if path.name.lower() == "readme.md" and len(path.parts) <= 2 and (ROOT / path).is_file():
             text = read(ROOT / path)
@@ -374,7 +387,20 @@ def purpose(script: Path) -> str:
     return found.group(1).strip().strip('"\'')[:90] if found else ""
 
 
+def index(skills: dict, before: dict) -> None:
+    """Weigh the words of new and changed skills only; the others keep what the last graph worked out."""
+    rules = fingerprint(read(HERE / "router.py"))  # other weights or filler words: weigh all again
+    for name, skill in skills.items():
+        skill["of"] = fingerprint(f"{rules} {name} {json.dumps(fields(name, skill))}")
+        old = before.get(name, {})
+        skill["bag"] = old["bag"] if old.get("of") == skill["of"] and "bag" in old else weigh(name, skill)
+
+
 def build() -> dict:
+    try:
+        before = json.loads(read(GRAPH)) if GRAPH.is_file() else {}
+    except ValueError:
+        before = {}
     curated = curation()
     skills, tasks = {}, []
     for name, folder in skill_dirs().items():
@@ -396,11 +422,13 @@ def build() -> dict:
                 text = read(file)
                 head = " ".join(h["heading"] for h in headings(text))
                 docs.append({"file": rel(file), "text": f"{file.stem.replace('-', ' ')} {text[:600]} {head}"})
-    areas = repo_map()
+    index(skills, before.get("skills", {}))
+    clis = before.get("clis", {})
+    areas = repo_map(clis)
     # A folder is a place to point at too, so a repo with no docs or skills still gets an answer.
     docs += [{"file": f"{a['folder']}/", "text": f"{a['folder']} {a['facts']}"} for a in areas if a["folder"] != "."]
     graph = {"map": areas, "skills": skills, "tasks": tasks, "docs": docs, "lessons": lessons(), "outcomes": outcomes(),
-             "edges": edges(skills)}
+             "edges": edges(skills), "clis": clis}
     temp = GRAPH.with_suffix(f".{os.getpid()}.tmp")
     temp.write_text(json.dumps(graph, ensure_ascii=False), encoding="utf-8")
     os.replace(temp, GRAPH)
@@ -411,9 +439,10 @@ def build() -> dict:
 
 def load() -> dict:
     # Strictly older: Linux may give a file written right after the graph the very same timestamp.
-    if GRAPH.is_file() and max(f.stat().st_mtime for f in [*inputs(), Path(__file__)]) < GRAPH.stat().st_mtime:
+    folders = skill_dirs()
+    if GRAPH.is_file() and max(f.stat().st_mtime for f in [*inputs(folders), Path(__file__)]) < GRAPH.stat().st_mtime:
         graph = json.loads(read(GRAPH))
-        if graph["skills"].keys() == skill_dirs().keys():  # a removed skill leaves no newer file behind
+        if graph["skills"].keys() == folders.keys():  # a removed skill leaves no newer file behind
             return graph
     return build()
 
@@ -485,7 +514,8 @@ def route(graph: dict, query: str, top: int = 3, router: Router | None = None, n
 def brief(graph: dict, query: str, near: str = "") -> str:
     out = []
     cache = summaries()
-    for name in route(graph, query, near=near):
+    shown = route(graph, query, near=near)
+    for name in shown:
         skill = graph["skills"][name]
         hits = [s for score, s in idf_rank(query, skill["sections"], "heading")[:2] if score > 0.15]
         where = "; ".join(f"L{s['line']} {s['heading'][:50]}" for s in hits)
@@ -495,7 +525,6 @@ def brief(graph: dict, query: str, near: str = "") -> str:
             out.append(f"      {cache[name]['gist']}")
     routed = bool(out)
     if routed:
-        shown = route(graph, query, near=near)
         top = graph["skills"][shown[0]]
         asked = set(words(query))
         fits = [s for s in top["scripts"] if asked & set(words(f"{Path(s['path']).stem} {s['purpose']}"))][:3]
@@ -1264,13 +1293,14 @@ def main() -> None:
         sys.stdin.reconfigure(encoding="utf-8")
         event = json.load(sys.stdin)
         prompt = event.get("prompt", "")
-        import launch
-        if asked := re.match(launch.ASKED, prompt):
-            print(launch.reply(asked[1] or "help"))
-            return
-        if instead := launch.redirect(prompt):
-            print(launch.answer(instead))
-            return
+        if prompt.lstrip().startswith("/skillgraph"):
+            import launch
+            if asked := re.match(launch.ASKED, prompt):
+                print(launch.reply(asked[1] or "help"))
+                return
+            if instead := launch.redirect(prompt):
+                print(launch.answer(instead))
+                return
         if len(words(prompt)) < 3:
             return
         near = repos.near(prompt, event.get("cwd", ""), event.get("transcript_path", ""), ROOT, INNER)

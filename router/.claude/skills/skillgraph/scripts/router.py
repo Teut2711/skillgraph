@@ -52,18 +52,22 @@ def fields(name: str, skill: dict) -> dict[str, str]:
             "body": " ".join([skill["body"], *(p["text"] for p in skill.get("pages", []))])}
 
 
+def weigh(name: str, skill: dict) -> Counter:
+    """A skill's words, each with its weight. Slow over many skills, so the graph keeps the result."""
+    bag: Counter = Counter()
+    for field, text in fields(name, skill).items():
+        for word, count in words(text).items():
+            bag[word] += WEIGHTS[field] * count
+    return bag
+
+
 class Router:
     def __init__(self, graph: dict):
         self.outcomes = graph.get("outcomes", [])
         self.home = {name: skill.get("repo", "") for name, skill in graph["skills"].items()}
         self.examples = {name: len(skill["tasks"]) for name, skill in graph["skills"].items()}
-        self.bags: dict[str, Counter] = {}
-        for name, skill in graph["skills"].items():
-            bag: Counter = Counter()
-            for field, text in fields(name, skill).items():
-                for word, count in words(text).items():
-                    bag[word] += WEIGHTS[field] * count
-            self.bags[name] = bag
+        self.bags = {name: Counter(skill["bag"]) if "bag" in skill else weigh(name, skill)
+                     for name, skill in graph["skills"].items()}
         self.length = {name: sum(bag.values()) for name, bag in self.bags.items()}
         self.average = sum(self.length.values()) / max(len(self.length), 1) or 1.0
         self.spread = Counter(word for bag in self.bags.values() for word in bag)
