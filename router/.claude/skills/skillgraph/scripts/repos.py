@@ -65,12 +65,12 @@ def inspect(root: Path, add: list[str] = (), skip: list[str] = ()) -> list[dict]
             # Inside a repo it is often somebody else's code, whose skills must not steer the agent unless the user says
             # so. In a plain folder of repos the clones are the project.
             parts[name] = {"path": name, "kind": "separate clone", "folder": folder,
-                           "why": "" if name in add or not (root / ".git").exists() else "not part of this repo: list it under repos_add in config.yaml to use it"}
+                           "why": "" if name in add or not (root / ".git").exists() else "not part of this repo: set it to true under repos in config.json to use it"}
         else:
             parts[name] = {"path": name, "kind": "package", "folder": folder, "why": ""}
     for name in skip:
         if name in parts:
-            parts[name]["why"] = "listed under repos_skip in config.yaml"
+            parts[name]["why"] = "turned off in config.json"
     return list(parts.values())
 
 

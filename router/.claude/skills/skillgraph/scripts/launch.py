@@ -18,12 +18,13 @@ from pathlib import Path
 import sg
 
 # bare /skillgraph means help; /skillgraph:scan (the menu entry) is the same as /skillgraph scan
-ASKED = r"\s*/skillgraph(?:(?:\s+|:)(help|dashboard(?:[\s-]+stop)?|scan))?\s*$"
+ASKED = r"\s*/skillgraph(?:(?:\s+|:)(help|init|dashboard(?:[\s-]+stop)?|scan))?\s*$"
 # Decisions that are the user's: only the prompt hook takes them, there is no sg.py command an agent could run.
 TYPED = r"\s*/skillgraph(?:\s+|:)(?:(approve|reject)(?:\s+([\w.-]+))?|(me)(?:\s+forget\s+(\w+))?)\s*$"
 HELP = """Type these (no tokens used):
   /skillgraph help            this list
-  /skillgraph scan            read the skills again, list what changed
+  /skillgraph init            write the config file: repos, dashboard on or off
+  /skillgraph scan            read the repo: set up, then list what changed
   /skillgraph dashboard       mistakes, skills, tokens in your browser
   /skillgraph dashboard stop
   /skillgraph approve         rules waiting to refuse a command; approve <name>
@@ -46,11 +47,11 @@ TIPS = (
     "/skillgraph tools turns a repeated chore into a command",
     "/skillgraph me shows what is kept about how you talk and what you mixed up",
 )
-WHOLE = ("help", "scan", "dashboard", "usage", "tools", "approve", "reject", "me")  # always about every repo
+WHOLE = ("help", "init", "scan", "dashboard", "usage", "tools", "approve", "reject", "me")  # always about every repo
 PLACED = ("doctor", "architect")                        # take a repo or a skill
 VERBS = (*WHOLE, *PLACED, "learn")
 MEANT = {"tokens": "usage", "skill-doctor": "doctor", "skill-architect": "architect", "architecture": "architect",
-         "slim": "architect", "size": "architect", "tool-smith": "tools", "tool": "tools", "remember": "learn", "block": "approve", "unblock": "reject", "persona": "me"}
+         "slim": "architect", "size": "architect", "tool-smith": "tools", "tool": "tools", "remember": "learn", "block": "approve", "unblock": "reject", "persona": "me", "setup": "init", "config": "init"}
 STEPS = ("report", "dupes", "concerns", "purge", "split")  # words of the architect's own
 SOURCE = "skillgraph-py[web] @ git+https://github.com/Teut2711/skillgraph"
 PORTS = range(8765, 8775)
@@ -106,7 +107,13 @@ def still_starting(saved: dict) -> bool:
     return bool(fresh) and not listening(saved["port"]) and alive(saved["pid"])
 
 
+def allowed() -> bool:
+    return bool(sg.SETTINGS["dashboard"].get("enabled", True))
+
+
 def start() -> str:
+    if not allowed():
+        return f"The dashboard is off: set dashboard.enabled to true in {sg.rel(sg.CONFIG)}"
     saved = last()
     if still_starting(saved):
         return f"Dashboard still starting: http://127.0.0.1:{saved['port']} (log: {sg.rel(LOG)})"
@@ -189,7 +196,10 @@ def reply(word: str) -> str:
             said = HELP
         elif word == "scan":
             import scan
-            said = scan.scan()
+            said = scan.scan(wait=False)
+        elif word == "init":
+            import scan
+            said = scan.init()
         else:
             said = stop() if word.endswith("stop") else start()
     except (OSError, RuntimeError, ValueError) as problem:

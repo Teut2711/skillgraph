@@ -10,6 +10,7 @@ import urllib.request
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 
 from skillgraph.web import dashboard
 
@@ -38,6 +39,21 @@ def test_what_is_kept_about_you_is_added_and_deleted(tmp_path: Path) -> None:
     for row in told["about"]:
         dashboard.run_engine(tmp_path, "user", "forget", row["id"])
     assert dashboard.read_about(tmp_path) == []
+
+
+def test_trends_show_a_quiet_day_as_a_gap_and_serve_their_own_scripts(tmp_path: Path) -> None:
+    days = [
+        {"day": "2026-01-01", "tokens": 3000, "calls": 3, "suggested": 4, "opened": 1, "requests": 50, "pushback": 1},
+        {"day": "2026-01-02"},
+    ]
+    drawn = str(dashboard.trends(days))
+    assert '"values": [25.0, null]' in drawn and '"values": [2.0, null]' in drawn and '"values": [1000, null]' in drawn
+    assert "after two days" in str(dashboard.trends(days[:1]))
+    app = dashboard.create_dashboard(str(tmp_path))
+    script = next(route.endpoint for route in app.routes if getattr(route, "path", "") == "/chart/{name}")
+    assert all(Path(script(name).path).is_file() for name in dashboard.SCRIPTS)
+    with pytest.raises(HTTPException):
+        script("dashboard.py")
 
 
 def test_says_when_skillgraph_is_not_installed(tmp_path: Path) -> None:

@@ -26,7 +26,9 @@ if [ -z "$python" ]; then
     python="$venv/bin/python"
     [ -x "$python" ] || python="$venv/Scripts/python.exe"
 fi
-uv pip install --quiet --python "$python" pyyaml
+# Settings of an earlier version are converted once; nothing else here needs a package.
+settings="$target/.claude/skills/skillgraph/config"
+if [ -f "$settings.yaml" ] && [ ! -f "$settings.json" ]; then uv pip install --quiet --python "$python" pyyaml; fi
 
 # Download beside the repo, then let sg.py copy: it knows which of the repo's own skills to leave alone.
 stage="$(mktemp -d)"
@@ -34,6 +36,7 @@ trap 'rm -rf "$stage"' EXIT
 for file in \
     .claude/skills/skillgraph/SKILL.md \
     .claude/commands/skillgraph/help.md \
+    .claude/commands/skillgraph/init.md \
     .claude/commands/skillgraph/scan.md \
     .claude/commands/skillgraph/dashboard.md \
     .claude/commands/skillgraph/dashboard-stop.md \
@@ -68,6 +71,7 @@ for file in \
     .claude/skills/tool-smith/SKILL.md \
     .claude/skills/hook-plugin/SKILL.md \
     .opencode/commands/skillgraph/help.md \
+    .opencode/commands/skillgraph/init.md \
     .opencode/commands/skillgraph/scan.md \
     .opencode/commands/skillgraph/dashboard.md \
     .opencode/commands/skillgraph/dashboard-stop.md \

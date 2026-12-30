@@ -28,7 +28,7 @@ CST/AST (per file, real parser)  ->  skill tree (merged, stable IDs)  ->  graph 
 
 **A small set of skills and scripts that creates and manages more skills over time**, from recorded mistakes, rewards and
 repeated work, so you do not correct your agent twice for the same thing. A second, standalone part of this repo: on every prompt it names the skill, section and past mistake worth reading. **The installer sets up what it needs**: it installs
-[uv](https://docs.astral.sh/uv/) for your user if missing, creates `.claude/skills/skillgraph/.venv` (Python 3.12, PyYAML)
+[uv](https://docs.astral.sh/uv/) for your user if missing, creates `.claude/skills/skillgraph/.venv` (Python 3.12, no packages)
 and adds the base skills (`skillgraph`, `skill-doctor`, `skill-architect`, `tool-smith`, `hook-plugin`, `review-comments`), their scripts,
 and the hooks. Your repo's own environment is not touched. From your repo root:
 
@@ -73,7 +73,7 @@ shop is a repo of repos
   .  (main folder)  31 skills, 7 mistakes
   backend  (submodule)  4 skills, 2 mistakes
   packages/ui  (package)  1 skills, 0 mistakes
-  tools/borrowed  (separate clone)  not used, not part of this repo: list it under repos_add in config.yaml to use it
+  tools/borrowed  (separate clone)  not used, not part of this repo: set it to true under repos in config.json to use it
 ```
 
 Each part keeps its own skills and mistakes in its own `.claude/skills`, and the part being worked in comes first.
@@ -81,7 +81,7 @@ A single repo needs none of this and works the same as before.
 
 Add a submodule and it is used from your next request on. To see what changed since last time, type `/skillgraph scan`
 (no tokens): repos, skills, mistakes and problems added or gone, and new commits per repo. Installing and scanning also give each
-submodule its own empty mistakes and routing files, to commit in that repo; `repos_skip` in `config.yaml` leaves one out.
+submodule its own empty mistakes and routing files, to commit in that repo; `repos_skip` in `config.json` leaves one out.
 
 ### Dashboard
 
@@ -90,6 +90,8 @@ See and correct what it learned without knowing the folders. From your repo root
 Type this in Claude Code. The prompt hook handles it, so no model is called and it costs no tokens:
 
 ```text
+/skillgraph init               # writes config.json: turn repos and the dashboard on or off there
+/skillgraph scan               # then this reads the repo and sets it up
 /skillgraph help               # lists the commands; they are also in the / menu with descriptions
 /skillgraph dashboard          # starts it and opens your browser
 /skillgraph dashboard stop
@@ -104,6 +106,7 @@ uvx --from "skillgraph-py[web] @ git+https://github.com/Teut2711/skillgraph" ski
 
 | Page | Shows | You can |
 |---|---|---|
+| Overview | charts per day: suggestions that were used, how often you pushed back, tokens | hover, zoom, open as a table |
 | Mistakes | your corrections, their rules, and whether a skill states them | record, edit, forget, comment |
 | Skills | every skill, newest first: where it came from, its text and files | select a range of lines and comment |
 | Comments | what you asked and what the agent answered | comment, resolve |
@@ -147,21 +150,23 @@ pointers and scripts that do not parse.
 
 Companion skills: `hook-plugin` (writing hooks and plugins), `skill-architect` (is it in the right place and size), `skill-doctor` (is it right), `tool-smith` (CLI tools).
 A cheap model can do the reading: [opencode](https://opencode.ai) summarizes each skill once, and the brief injects
-that two-line gist. Off until `config.yaml` turns it on . Only the skills you list are ever sent.
+that two-line gist. Off until `config.json` turns it on . Only the skills you list are ever sent.
 
-```yaml
-opencode:
-  enabled: true
-  model: provider/model
-  summarize: ["docs-*"]
+```json
+{
+  "opencode": {"enabled": true, "model": "provider/model", "summarize": ["docs-*"]}
+}
 ```
+
+The dashboard is on unless `config.json` says `"dashboard": {"enabled": false}`; its packages are fetched the first time you open it, never
+otherwise.
 
 `sg.py summarize` refreshes changed skills; `sg.py ask "<question>"` asks general questions.
 
-Words your team uses go in `.claude/skills/skillgraph/curated.json`; where to look goes in `config.yaml`.
+Words your team uses go in `.claude/skills/skillgraph/curated.json`; where to look goes in `config.json`.
 Measured on the repo it was built in (22 test prompts with a known answer, a small sample): first pick right 17, in
 top three 19; 5 of 6 unrelated prompts left alone. Scoring rules were tuned after looking at misses, so read it
-as optimistic. Everything runs locally unless you enable opencode. A `config.yaml` needs PyYAML.
+as optimistic. Everything runs locally unless you enable opencode.
 
 To remove it: delete `.claude/skills/{skillgraph,skill-architect,skill-doctor,tool-smith}`, `.claude/commands/skillgraph`,
 `.opencode/commands/skillgraph*`, `.opencode/plugins/skillgraph` and the `sg.py` entries in `.claude/settings.json`.

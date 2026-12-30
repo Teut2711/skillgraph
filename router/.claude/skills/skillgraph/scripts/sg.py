@@ -5,7 +5,7 @@
     sg.py tools [--write]                        repeated commands and recurring problems -> tool candidates
     sg.py review [--all]                         wrong turns in past sessions: rewards, command fixes, pushback
     sg.py summarize                              opencode writes the gist the brief injects, per changed skill
-    sg.py ask "<question>" [--file f]            general information from opencode (model in config.yaml)
+    sg.py ask "<question>" [--file f]            general information from opencode (model in config.json)
     sg.py doctor [repo or skill]                 what is broken, stale or contradictory in the skills
     sg.py usage [--days 7]                       token report for the user, saved to USAGE.md
     sg.py decide <id> approved|rejected|deferred verdict on a doctor finding; rejected ones stay hidden
@@ -60,10 +60,10 @@ except ImportError:  # a repo may have a skill of its own under that name
 
 HERE = Path(__file__).resolve().parent
 DATA = HERE.parent
-# The skill lives at <repo>/<agent dir>/skills/skillgraph/scripts; everything project-specific is in config.yaml.
+# The skill lives at <repo>/<agent dir>/skills/skillgraph/scripts; everything project-specific is in config.json.
 ROOT = HERE.parents[3].resolve()
 GRAPH = DATA / "graph.json"
-CONFIG = DATA / "config.yaml"
+CONFIG = DATA / "config.json"
 CURATED = DATA / "curated.json"
 LOG = DATA / "log.jsonl"
 STUDY = DATA / "study.jsonl"
@@ -84,18 +84,21 @@ SUGGESTED = 0.5  # reward for opening a skill the brief had named
 MUTATES = re.compile(r"(?<![a-z])(delete|truncate|drop|destroy|wipe|reset|restart|rollout|deploy|apply|push|kill|purge|migrate|backfill)(?![a-z])", re.I)
 DEFAULTS = {"skill_roots": [".claude/skills", ".agents/skills", "~/.claude/skills"],
             "doc_dirs": [".claude/agents", ".claude/commands", ".claude/codemaps", ".claude/flows", ".claude/incidents", "docs"],
-            "problem_tables": [], "lesson_files": [], "repos_add": [], "repos_skip": [], "opencode": {"enabled": False, "model": "", "summarize": []}}
+            "problem_tables": [], "lesson_files": [], "repos": {}, "repos_add": [], "repos_skip": [],
+            "dashboard": {"enabled": True}, "opencode": {"enabled": False, "model": "", "summarize": []}}
 
 
 def settings() -> dict:
-    """config.yaml over the defaults. PyYAML is needed only by a repo that has the file."""
-    if not CONFIG.is_file():
-        return DEFAULTS
-    try:
-        import yaml
-    except ImportError:
-        raise SystemExit(f"{CONFIG.name} needs PyYAML: {sys.executable} -m pip install pyyaml") from None
-    return DEFAULTS | (yaml.safe_load(CONFIG.read_text(encoding="utf-8")) or {})
+    """config.json over the defaults. A key that starts with // is a note."""
+    if CONFIG.is_file():
+        chosen = DEFAULTS | json.loads(CONFIG.read_text(encoding="utf-8"))
+        # "repos": {"path": true or false} is what init writes; the two lists do the same by hand.
+        for key, wanted in (("repos_add", True), ("repos_skip", False)):
+            chosen[key] = [*chosen[key], *(name for name, used in chosen["repos"].items() if used is wanted)]
+        return chosen
+    if CONFIG.with_suffix(".yaml").is_file():  # going on with the defaults would look in the wrong places
+        raise SystemExit("skillgraph's settings are now in config.json: run its install.sh again to convert config.yaml")
+    return DEFAULTS
 
 
 SETTINGS = settings()
@@ -816,7 +819,7 @@ def turns(file: Path) -> list[dict]:
         said = " ".join(p.get("text", "") for p in parts if p.get("type") == "text")
         said = " ".join(INJECTED.sub(" ", said).split())
         if row.get("type") == "user" and said and not said.startswith(("Base directory", "[", "This session is being")):
-            out.append({"said": said[:400], "skills": [], "calls": []})
+            out.append({"said": said[:400], "skills": [], "calls": [], "at": row.get("timestamp", "")})
         for part in parts:
             if not out:
                 break
@@ -1124,7 +1127,7 @@ def add_rule(when: str, say: str, tools: list[str], waits: str = "") -> str:
 
 
 def repo_python(target: Path) -> str:
-    homes = (".claude/skills/skillgraph/.venv", ".venv")  # our own first: install.sh makes it, with PyYAML
+    homes = (".claude/skills/skillgraph/.venv", ".venv")  # our own first: install.sh makes it
     pythons = (f"{home}/{inside}" for home in homes for inside in ("Scripts/python.exe", "bin/python"))
     return next((p for p in pythons if (target / p).is_file()), "")
 
@@ -1147,7 +1150,7 @@ def add_hooks(target: Path, events: list[tuple[str, str]], skill: str = "skillgr
         settings_file.write_text(json.dumps(loaded, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
-COMMANDS = ("help", "scan", "dashboard", "dashboard-stop", "learn", "usage", "doctor", "architect", "tools",
+COMMANDS = ("help", "init", "scan", "dashboard", "dashboard-stop", "learn", "usage", "doctor", "architect", "tools",
             "approve", "reject", "me")
 ENGINE = ["skills/skillgraph/SKILL.md",
           *(f"commands/skillgraph/{name}.md" for name in COMMANDS),
@@ -1161,6 +1164,21 @@ ENGINE = ["skills/skillgraph/SKILL.md",
           "skills/review-comments/scripts/review_comments.py", "skills/tool-smith/SKILL.md", "skills/hook-plugin/SKILL.md"]
 PLUGIN = ".opencode/plugins/skillgraph/index.ts"
 OPENCODE = [PLUGIN, ".opencode/commands/skillgraph.md", *(f".opencode/commands/skillgraph/{name}.md" for name in COMMANDS)]
+
+
+def convert(target: Path) -> None:
+    """config.yaml of an earlier version becomes config.json, so that the engine needs no package at all."""
+    old = target / ".claude" / "skills" / "skillgraph" / "config.yaml"
+    new = old.with_suffix(".json")
+    if not old.is_file() or new.is_file():
+        return
+    try:
+        import yaml
+    except ImportError:
+        print("config.yaml is no longer read: write the same settings to config.json, or run install.sh, which converts it")
+        return
+    new.write_text(json.dumps(yaml.safe_load(read(old)) or {}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    print("settings copied from config.yaml to config.json; config.yaml is no longer read, delete it when its comments are saved")
 
 
 def install(target: Path) -> str:
@@ -1181,7 +1199,8 @@ def install(target: Path) -> str:
         if origin.is_file() and origin.resolve() != copy.resolve():
             copy.parent.mkdir(parents=True, exist_ok=True)
             copy.write_bytes(origin.read_bytes())
-    # The menu commands name the engine's own Python where there is one (PyYAML is installed there).
+    convert(target)
+    # The menu commands name the engine's own Python where there is one.
     venv = repo_python(target)
     python = f"./{venv}" if venv else ("python" if os.name == "nt" else "python3")
     for command in (*target.glob(".claude/commands/skillgraph/*.md"), *target.glob(".opencode/commands/skillgraph/*.md"),
@@ -1198,11 +1217,13 @@ def install(target: Path) -> str:
     add_hooks(target, events)
     if "review-comments" not in kept:
         add_hooks(target, [("SessionStart", "hook")], "review-comments", "review_comments.py")
-    print(f"installed into {target}. First study of its skills, sessions and scripts:\n", flush=True)
+    print(f"installed into {target}\n", flush=True)
     engine = str(target / ".claude" / "skills" / "skillgraph" / "scripts" / "sg.py")
-    for command in (["review", "--all"], ["tools"], ["scan"]):
-        subprocess.run([sys.executable, engine, *command], check=False)
-    return "\nNext: add curated.json rows and config.yaml ledgers (see SKILL.md)."
+    # A new repo is only read after its user has seen the settings; one in use goes on as before.
+    used = (target / ".claude" / "skills" / "skillgraph" / "scan.json").is_file()
+    for command in ["init", *(["scan"] if used else [])]:
+        subprocess.run([sys.executable, engine, command], check=False)
+    return ""
 
 
 def main() -> None:
@@ -1256,7 +1277,7 @@ def main() -> None:
     sub.add_parser("dashboard").add_argument("stop", nargs="?", choices=["stop"])
     sub.add_parser("help").add_argument("editor", nargs="?", choices=["opencode"])
     sub.add_parser("doctor").add_argument("where", nargs="?", default="", help="one repo (main: the main folder) or one skill")
-    for name in ("eval", "build", "hook", "hint", "guard", "stop", "state", "repos", "scan"):
+    for name in ("eval", "build", "hook", "hint", "guard", "stop", "state", "repos", "scan", "init"):
         sub.add_parser(name)
     args = parser.parse_args()
 
@@ -1264,6 +1285,10 @@ def main() -> None:
         raise SystemExit(f"unknown skill: {args.skill}")
     if args.command == "doctor" and args.where and (why := unknown_place(args.where)):
         raise SystemExit(why)
+    if args.command == "init":
+        import scan
+        print(scan.init())
+        return
     if args.command == "scan":
         import scan
         print(scan.scan())
@@ -1364,8 +1389,11 @@ def main() -> None:
             forget_told(str(event.get("session_id", "")))
         if event.get("source") in ("startup", "clear"):
             import launch
+            if not (DATA / "scan.json").is_file():
+                print(json.dumps({"systemMessage": "skillgraph is not set up yet: /skillgraph init, edit the config, /skillgraph scan"}))
+                return
             asks = sum(bool(rule.get("waits")) for rule in rules())
-            tip = f"{asks} rule(s) wait for your yes or no: /skillgraph approve" if asks else random.choice(launch.TIPS)
+            tip = f"{asks} rule(s) wait for your yes or no: /skillgraph approve" if asks else random.choice([t for t in launch.TIPS if launch.allowed() or "dashboard" not in t])
             print(json.dumps({"systemMessage": f"skillgraph tip: {tip}"}, ensure_ascii=False))
         return
     if args.command == "hook":

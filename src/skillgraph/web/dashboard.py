@@ -11,7 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from reactpy import component, hooks, html
 from reactpy.backend.fastapi import Options, configure
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -28,6 +29,7 @@ ORIGINS = {
 KINDS = {"mistake": "your correction", "command": "command fix", "lesson": "lesson", "problem": "known problem"}
 VERDICTS = {"": "open", "approved": "to fix", "deferred": "later", "rejected": "not a problem"}
 SHOWN = 200
+SCRIPTS = ("echarts.common.min.js", "charts.js")  # Apache ECharts 6.1.0, Apache License 2.0
 
 CSS = Path(__file__).with_name("dashboard.css").read_text(encoding="utf-8")
 
@@ -170,6 +172,79 @@ def only(state: dict, part: str) -> dict:
     }
 
 
+def ratio(part: int, whole: int) -> float | None:
+    """Per 100; None where there is nothing to divide by, so a quiet day is a gap and not a zero."""
+    return round(100 * part / whole, 1) if whole else None
+
+
+# Title, what good looks like, kind, unit, value of a day, what the numbers were.
+TRENDS = (
+    (
+        "Suggested skills that were then opened",
+        "Higher is better: less noise in each request.",
+        "line",
+        "%",
+        lambda d: ratio(d.get("opened", 0), d.get("suggested", 0)),
+        lambda d: f"{d.get('opened', 0)} opened of {d.get('suggested', 0)} suggested",
+    ),
+    (
+        "Times you had to push back, per 100 requests",
+        "Lower is better: “I said…”, “you forgot…”, “not working”.",
+        "line",
+        "",
+        lambda d: ratio(d.get("pushback", 0), d.get("requests", 0)),
+        lambda d: f"{d.get('pushback', 0)} of {d.get('requests', 0)} requests",
+    ),
+    (
+        "Context sent with each call",
+        "Lower is better: shorter sessions, slimmer skills.",
+        "line",
+        "",
+        lambda d: round(d.get("tokens", 0) / d["calls"]) if d.get("calls") else None,
+        lambda d: f"tokens per call, {d.get('calls', 0):,} calls",
+    ),
+    (
+        "Tokens a day",
+        "How much was used, not how well.",
+        "bar",
+        "",
+        lambda d: d.get("tokens", 0),
+        lambda d: f"{d.get('tokens', 0):,} in {d.get('calls', 0):,} calls",
+    ),
+)
+
+
+def trends(days: list[dict]):
+    """Is it getting better? One figure per question, drawn by charts.js; the table holds the same numbers."""
+    if len(days) < 2:
+        return html.p({"class_name": "dim"}, "Trends start after two days of use.")
+    figures = []
+    for title, hint, kind, unit, value, note in TRENDS:
+        data = {
+            "kind": kind,
+            "unit": unit,
+            "days": [d["day"] for d in days],
+            "values": [value(d) for d in days],
+            "notes": [note(d) for d in days],
+        }
+        figures.append(
+            html.figure(
+                {"key": title},
+                html.figcaption(html.strong(title), html.div({"class_name": "dim"}, hint)),
+                html.div({"class_name": "chart", "role": "img", "aria-label": title, "data-chart": json.dumps(data)}),
+            )
+        )
+    heads = [("Day", "fit"), *((title, "num") for title, *_ in TRENDS)]
+    rows = [
+        [d["day"], *("" if (v := value(d)) is None else f"{v:,}{unit}" for _, _, _, unit, value, _ in TRENDS)]
+        for d in reversed(days)
+    ]
+    return html.div(
+        html.div({"class_name": "trends"}, *figures),
+        html.details(html.summary("The same as a table"), table(heads, rows, "")),
+    )
+
+
 def overview(state: dict, go):
     grown = [s for s in state["skills"] if s["origin"] in {"base", "made"}]
     corrections = sum(m["kind"] == "mistake" for m in state["mistakes"])
@@ -183,6 +258,9 @@ def overview(state: dict, go):
     rows = [[html.button({"class_name": "link", "on_click": go(page)}, page), text] for page, text in facts]
     return html.div(
         html.p({"class_name": "dim"}, "What skillgraph has added to this repo and learned from it."),
+        html.h2("Is it getting better?"),
+        trends(state.get("days", [])),
+        html.h2("What it knows"),
         table([("Page", "fit"), ("Now", "")], rows, ""),
         html.h2("Latest"),
         history(state, state["history"][:8]),
@@ -562,7 +640,13 @@ def page_body(state: dict, page: str, wanted: str, ui: Ui, go):
     if page == "Overview":
         return overview(state, go)
     if page in {"Mistakes", "Skills", "Comments", "Problems", "About you"}:
-        draw = {"About you": about_you, "Mistakes": mistakes, "Skills": skills, "Comments": all_comments, "Problems": problems}[page]
+        draw = {
+            "About you": about_you,
+            "Mistakes": mistakes,
+            "Skills": skills,
+            "Comments": all_comments,
+            "Problems": problems,
+        }[page]
         return draw(state, wanted, ui)
     if page == "Rewards":
         return rewards(state, wanted)
@@ -689,7 +773,17 @@ def Dashboard(repo: str):
             )
             for name in PAGES
         ],
-        html.button({"key": "refresh", "on_click": load, "disabled": busy}, "Reading…" if busy else "Read again"),
+        html.button(
+            {
+                "key": "refresh",
+                "class_name": "refresh busy" if busy else "refresh",
+                "on_click": load,
+                "disabled": busy,
+                "title": "Read the repo again to show what changed since",
+            },
+            html.i({"aria-hidden": "true"}, "↻"),
+            "Reading…" if busy else "Read again",
+        ),
     )
     body = [html.h1(page)]
     if several:
@@ -756,6 +850,13 @@ def create_dashboard(repo: str = ".", host: str = "127.0.0.1") -> FastAPI:
     def api_state():
         return read_state(repo)
 
+    # Its own two scripts, from this machine: the page asks nothing of the internet.
+    @app.get("/chart/{name}")
+    def script(name: str):
+        if name not in SCRIPTS:
+            raise HTTPException(404)
+        return FileResponse(Path(__file__).with_name(name), media_type="text/javascript")
+
     @component
     def Root():
         return Dashboard(repo)
@@ -767,6 +868,7 @@ def create_dashboard(repo: str = ".", host: str = "127.0.0.1") -> FastAPI:
             head=(
                 html.title(f"{Path(repo).resolve().name} · skillgraph"),
                 html.meta({"name": "viewport", "content": "width=device-width, initial-scale=1"}),
+                *(html.script({"src": f"/chart/{name}"}) for name in SCRIPTS),
             )
         ),
     )

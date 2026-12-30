@@ -31,6 +31,8 @@ def test_naming_the_folder_still_works(tmp_path: Path, capsys) -> None:
 
 def test_in_a_project_it_scans_the_project_from_any_folder(tmp_path: Path, monkeypatch, capfd) -> None:
     subprocess.run([sys.executable, str(ENGINE), "install", str(tmp_path)], check=True, capture_output=True)
+    engine = tmp_path / ".claude" / "skills" / "skillgraph" / "scripts" / "sg.py"
+    subprocess.run([sys.executable, str(engine), "scan"], check=True, capture_output=True)
     (tmp_path / "src" / "deep").mkdir(parents=True)
     monkeypatch.chdir(tmp_path / "src" / "deep")
     assert main(["scan"]) == 0

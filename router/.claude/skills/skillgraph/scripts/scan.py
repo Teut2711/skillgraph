@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
 import time
 
 import sg
 
 LAST = sg.DATA / "scan.json"
+MISTAKES = "# Mistakes not to repeat in this repo\n\nWritten by skillgraph, run from the main folder.\n\n"
+ROWS = json.dumps({"tasks": {}, "test": []}, indent=2) + "\n"
 SHOWN = 8  # names per line of the report
 
 
@@ -30,12 +34,61 @@ def snapshot(graph: dict) -> dict:
     }
 
 
+def init() -> str:
+    """The config file with every setting and every repo found, for the user to edit before the first scan. Reads nothing else.
+
+    Run again it only adds repos that are new, so what the user chose stays.
+    """
+    kept = json.loads(sg.read(sg.CONFIG)) if sg.CONFIG.is_file() else {}
+    listed = {*kept.get("repos_add", []), *kept.get("repos_skip", [])}
+    # A submodule that is only not checked out yet is still wanted.
+    found = {part["path"]: not part["why"] or part["kind"] == "submodule" for part in sg.PARTS if part["path"] not in listed}
+    if kept:
+        new = {name: used for name, used in found.items() if name not in kept.get("repos", {})}
+        if new:
+            kept["repos"] = kept.get("repos", {}) | new
+    else:
+        new = found
+        kept = {
+            "// skill_roots": "where skills are looked for, from the repo's main folder; ~ is allowed",
+            "skill_roots": sg.DEFAULTS["skill_roots"], "doc_dirs": sg.DEFAULTS["doc_dirs"],
+            "// problem_tables": "markdown files of yours that list open problems, and lessons",
+            "problem_tables": [], "lesson_files": [],
+            "// repos": "found inside this one: false leaves a repo alone",
+            "repos": found,
+            "// dashboard": "its packages are fetched only when it is opened; false turns it off",
+            "dashboard": sg.DEFAULTS["dashboard"],
+            "// opencode": "sends the skills listed under summarize to that model, nothing else",
+            "opencode": sg.DEFAULTS["opencode"],
+        }
+        for name, text in (("mistakes.md", MISTAKES), ("curated.json", ROWS)):
+            if not sg.data_file("", name).is_file():
+                sg.data_file("", name).write_text(text, encoding="utf-8", newline="\n")
+        title = f"Written: {sg.rel(sg.CONFIG)}"
+    if sg.CONFIG.is_file():
+        title = f"{sg.rel(sg.CONFIG)} is there already; your settings stay." + (f" Added repos: {some(list(new))}" if new else "")
+    if new or not sg.CONFIG.is_file():
+        sg.CONFIG.write_text(json.dumps(kept, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    repos = "".join(f"\n  repo {name}: {'on' if used else 'off'}" for name, used in kept.get("repos", {}).items())
+    return f"{title}{repos}\n1. Edit it: repos on or off, dashboard, opencode.\n2. Type /skillgraph scan to read the repo and set it up."
+
+
+def study(wait: bool) -> None:
+    """The first look at past sessions: which skills worked, what was corrected. Slow, so the chat does not wait for it."""
+    run = [sys.executable, str(sg.HERE / "sg.py"), "review", "--all"]
+    quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if wait:
+        subprocess.run(run, check=False, **quiet)
+        return
+    alone = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
+    subprocess.Popen(run, **quiet, **alone)
+
+
 def set_up() -> list[str]:
     """Give each repo inside this one its own ledger and routing rows, so what is learned there is kept there."""
     done = []
     for name in sg.OWN_GIT:
-        fresh = {"mistakes.md": "# Mistakes not to repeat in this repo\n\nWritten by skillgraph, run from the main folder.\n\n",
-                 "curated.json": json.dumps({"tasks": {}, "test": []}, indent=2) + "\n"}
+        fresh = {"mistakes.md": MISTAKES, "curated.json": ROWS}
         missing = {file: text for file, text in fresh.items() if not sg.data_file(name, file).is_file()}
         for file, text in missing.items():
             path = sg.data_file(name, file)
@@ -73,8 +126,10 @@ def changes(old: dict, new: dict) -> list[str]:
     return out
 
 
-def scan() -> str:
+def scan(wait: bool = True) -> str:
     old = json.loads(sg.read(LAST)) if LAST.is_file() else {}
+    if not old:
+        study(wait)
     made = set_up()
     graph = sg.build()
     new = snapshot(graph)
@@ -85,7 +140,7 @@ def scan() -> str:
     if old:
         title = f"Changed since {old['at']}:" if found or made else f"No changes since {old['at']}."
     else:
-        title = "First scan. The next one shows what changed."
+        title = "First scan. The next one shows what changed." + ("" if wait else " Past sessions are being read in the background.")
         found = [f"problem: {text}" for text in new["problems"].values()][:SHOWN]
     if made:
         found.insert(0, f"set up skillgraph in: {some(made)} (new files under .claude/skills/skillgraph; commit them in that repo)")

@@ -94,5 +94,5 @@ def collect(graph: dict) -> dict:
             "mistakes": noted, "skills": found, "texts": texts(graph), "rewards": rewards[::-1],
             "comments": comments, "repos": [sg.ROOT.name, *sg.INNER],
             "findings": [f | {"repo": next(iter(repos.named(f["text"], list(sg.INNER))), sg.ROOT.name)} for f in sg.findings(graph)], "rules": sg.rules(), "accuracy": sg.evaluate(graph) if sg.curation()["test"] else "",
-            "usage": sg.read(usage) if usage.is_file() else "",
+            "days": lines(sg.DATA / "days.jsonl"), "usage": sg.read(usage) if usage.is_file() else "",
             "history": sorted(past, key=lambda row: row["date"], reverse=True)}

@@ -483,6 +483,8 @@ def test_help_is_answered_without_a_model_call(repo: Path, typed: str) -> None:
 
 
 def test_a_tip_is_shown_at_a_new_session_only(repo: Path) -> None:
+    assert "not set up yet" in sg(repo, "hint", stdin=json.dumps({"source": "startup"})).stdout
+    sg(repo, "scan")
     said = json.loads(sg(repo, "hint", stdin=json.dumps({"source": "startup"})).stdout)
     assert said["systemMessage"].startswith("skillgraph tip: ")
     assert sg(repo, "hint", stdin=json.dumps({"source": "compact"})).stdout == ""
@@ -493,7 +495,8 @@ def test_a_tip_is_shown_at_a_new_session_only(repo: Path) -> None:
 
 def test_both_editors_get_menu_commands_that_run(repo: Path) -> None:
     for editor in (".claude", ".opencode"):
-        for name in ("help", "scan", "dashboard", "dashboard-stop", "learn", "usage", "doctor", "architect", "tools", "approve", "reject", "me"):
+        for name in ("help", "init", "scan", "dashboard", "dashboard-stop", "learn", "usage", "doctor", "architect",
+                     "tools", "approve", "reject", "me"):
             text = (repo / editor / "commands" / "skillgraph" / f"{name}.md").read_text(encoding="utf-8")
             assert text.startswith('---\ndescription: "')
     assert "/skillgraph scan" in sg(repo, "help").stdout
@@ -527,6 +530,7 @@ def test_a_repeat_is_counted_and_becomes_a_proposal(repo: Path) -> None:
     assert "happened 2 times" in sg(repo, "again", key, "--when", "export .*invoices").stdout
     assert "always pass the date filter" in typed(repo, "approve")
     assert "[mistake x2]" in prompt(repo, "export invoices with a date filter")
+    sg(repo, "scan")
     assert "wait for your yes or no" in sg(repo, "hint", stdin=json.dumps({"source": "startup"})).stdout
     sg(repo, "amend", key, "exported invoices without the date filter", "pass --since")
     assert "[mistake x2]" in prompt(repo, "export invoices with a date filter", "after")
@@ -635,6 +639,49 @@ def test_a_suggestion_is_made_once_per_session_until_compaction(repo: Path) -> N
 @pytest.mark.parametrize("typed", ["yes that is right, very good", "no, it is fine already"])
 def test_small_talk_gets_no_brief(repo: Path, typed: str) -> None:
     assert sg(repo, "hook", stdin=json.dumps({"prompt": typed})).stdout == ""
+
+
+def test_init_writes_settings_and_scan_obeys_them(meta: Path) -> None:
+    data = meta / ".claude" / "skills" / "skillgraph"
+    (data / "config.json").unlink(missing_ok=True)
+    said = typed(meta, "init")
+    assert "repo backend: on" in said and "/skillgraph scan" in said
+    config = json.loads((data / "config.json").read_text(encoding="utf-8"))
+    assert config["dashboard"] == {"enabled": True} and config["repos"]["backend"] is True
+    config["repos"]["backend"] = False
+    write(data / "config.json", json.dumps(config))
+    assert "your settings stay" in typed(meta, "init")
+    assert json.loads((data / "config.json").read_text(encoding="utf-8")) == config
+    assert "turned off in config.json" in sg(meta, "scan").stdout
+
+
+def test_the_dashboard_can_be_turned_off(repo: Path) -> None:
+    write(repo / ".claude" / "skills" / "skillgraph" / "config.json", '{"dashboard": {"enabled": false}}')
+    assert "dashboard is off" in typed(repo, "dashboard")
+    assert "dashboard is off" in sg(repo, "dashboard").stdout
+
+
+def test_old_yaml_settings_are_converted_not_ignored(repo: Path) -> None:
+    pytest.importorskip("yaml")
+    config = repo / ".claude" / "skills" / "skillgraph" / "config.yaml"
+    write(config, "repos_skip: [vendor]  # not ours\n")
+    config.with_suffix(".json").unlink()
+    assert "install.sh" in sg(repo, "brief", "anything at all").stderr
+    subprocess.run([sys.executable, str(ENGINE), "install", str(repo)], check=True, capture_output=True)
+    assert json.loads(config.with_suffix(".json").read_text(encoding="utf-8"))["repos_skip"] == ["vendor"]
+    assert sg(repo, "brief", "anything at all").returncode == 0
+
+
+def test_days_outlive_the_transcripts(repo: Path) -> None:
+    code = (
+        "import usage;from datetime import datetime as d;from collections import Counter as C;"
+        "usage.keep({'2026-01-01':C(calls=9),'2026-01-02':C(calls=5)},d(2025,12,31).timestamp());"
+        "usage.keep({'2026-01-02':C(calls=1),'2026-01-03':C(calls=2)},d(2026,1,2,12).timestamp());"
+        "print(usage.DAYS.read_text())"
+    )
+    scripts = repo / ".claude" / "skills" / "skillgraph" / "scripts"
+    done = subprocess.run([sys.executable, "-c", code], cwd=scripts, capture_output=True, encoding="utf-8")
+    assert [json.loads(row)["calls"] for row in done.stdout.split("\n") if row] == [9, 5, 2]
 
 
 def test_usage_counts_suggested_and_opened_skills(repo: Path, tmp_path: Path) -> None:

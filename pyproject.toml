@@ -75,6 +75,7 @@ include = ["skillgraph*"]
 skillgraph = [
     "data/queries/*.scm",
     "web/*.css",
+    "web/*.js",
     "data/skill/SKILL.md",
     "data/skill/templates/*",
 ]

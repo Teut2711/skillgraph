@@ -1,7 +1,7 @@
 ---
 name: skillgraph
 description: "Route a task to the right skill, section and past mistake; learn from outcomes; turn repeated chores into tools. Use before a non-trivial task, after a correction, or when asked to build a project tool."
-argument-hint: "[help | scan | dashboard [stop] | learn | usage | doctor | architect | tools | approve | reject | me]"
+argument-hint: "[help | init | scan | dashboard [stop] | learn | usage | doctor | architect | tools | approve | reject | me]"
 ---
 
 # skillgraph
@@ -11,15 +11,22 @@ repeated work, so the user does not have to correct the same thing twice.
 
 `python` means the repo's venv interpreter if it has one (here `.venv/Scripts/python.exe`).
 
-Generic. `install.sh` gives it its own environment (`.venv` beside this file, made with `uv`; needed only for
-`config.yaml`). The engine is otherwise standard library only. Into another repo: `sg.py install <repo>`. Project facts live in `config.yaml` (where skills, docs and ledgers are),
+Generic. `install.sh` gives it its own environment (`.venv` beside this file, made with `uv`), so any repo can run it.
+The engine is standard library only: no package is installed, and the dashboard fetches its own the first time it is opened. Into another repo: `sg.py install <repo>`. Project facts live in `config.json` (where skills, docs and ledgers are),
 `curated.json` (words people use for each skill, plus held-out test prompts) and `mistakes.md`.
 
 `SG="python .claude/skills/skillgraph/scripts/sg.py"`
 
+## Setting up
+
+1. `install.sh` puts the engine, hooks and commands in place and writes the config file.
+2. `/skillgraph init` writes `config.json` again if it is missing, or adds repos that are new. The user edits it: each repo on or
+   off, the dashboard, opencode. It reads nothing else.
+3. `/skillgraph scan` reads the repo, its skills and past sessions, and gives each repo that is on its own files.
+
 ## Hints
 
-Commands are typed with a space, the same in Claude Code and opencode: `/skillgraph help`, `scan`, `dashboard [stop]`,
+Commands are typed with a space, the same in Claude Code and opencode: `/skillgraph help`, `init`, `scan`, `dashboard [stop]`,
 `learn`, `usage`, `doctor` (skill `skill-doctor`), `architect` (skill `skill-architect`), `tools`, `approve`, `reject`, `me`. The `/` menu also lists each with its description, and a new or
 cleared session shows one tip.
 
@@ -41,7 +48,7 @@ size. In Claude Code a wrong command or repo name is answered with the one to ty
 5. **Health**: `$SG doctor` (see `skill-doctor`), `$SG eval` after any change to rows or scoring, and
    `skill-architect` for size.
 
-opencode (set in `config.yaml`) only summarizes and answers general questions: `$SG summarize` after skills change, so the brief
+opencode (set in `config.json`) only summarizes and answers general questions: `$SG summarize` after skills change, so the brief
 injects a two-line gist; `$SG ask "<question>"` for general information.
 
 A recorded mistake that a script can check should become that check, not stay a note.
@@ -50,7 +57,7 @@ A recorded mistake that a script can check should become that check, not stay a 
 
 Run from the main folder, `$SG repos` says what kind of project it is and lists its parts. Submodules, and folders with a
 `.claude/skills` of their own, are used by themselves; a clone inside a git repo is only listed until `repos_add` in
-`config.yaml` names it (`repos_skip` leaves a part out). Each part keeps its own skills, `mistakes.md` and `curated.json`
+`config.json` names it (`repos_skip` leaves a part out). Each part keeps its own skills, `mistakes.md` and `curated.json`
 under its `.claude/skills`; the main folder keeps what is shared. The brief leads with the part being worked in.
 `learn` and `new` write to the part you are in, or the one given with `--repo <path>` (`--repo main` for the main folder).
 A part's files are committed in that part's repo.
@@ -78,7 +85,9 @@ The user types `/skillgraph dashboard` (`/skillgraph dashboard stop` ends it): t
 It runs in the background; its output and errors are kept in `dashboard.log` beside this file.
 If those words reach you anyway, the hook is not installed: run the command below.
 
-For the user, to see what was added and learned: pages for mistakes, skills, rewards, problems, tokens and history.
+`"dashboard": {"enabled": false}` in `config.json` turns it off.
+
+For the user, to see what was added and learned: charts per day (kept in `days.jsonl`, local), and pages for mistakes, skills, rewards, problems, tokens and history.
 There the user can also reword or forget a mistake, judge a problem, and leave comments on a range of
 skill lines, a mistake or a problem (skill `review-comments`). From the repo root:
 

@@ -8,8 +8,10 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
+import person
 import sg
 
+DAYS = sg.DATA / "days.jsonl"  # one row a day, for the dashboard's trends
 KINDS = {"input_tokens": "new input", "cache_creation_input_tokens": "written to cache",
          "cache_read_input_tokens": "re-read from cache", "output_tokens": "output"}
 
@@ -76,6 +78,27 @@ def study(file: Path, since: float) -> dict:
     return {"calls": list(calls.values()), "title": title, "outputs": outputs, "skills": skills, "offers": offers}
 
 
+def asked(file: Path, since: float) -> dict[str, Counter]:
+    """Day -> how many things the user asked, and in how many of them they pushed back."""
+    out: dict[str, Counter] = {}
+    for turn in sg.turns(file):
+        when = datetime.fromisoformat(turn["at"].replace("Z", "+00:00")).astimezone() if turn["at"] else None
+        if when and when.timestamp() >= since:
+            said = [turn["said"], *turn.get("added", [])]
+            out.setdefault(when.date().isoformat(), Counter()).update(
+                requests=len(said), pushback=sum(bool(re.search(person.ANNOYED, text, re.I)) for text in said))
+    return out
+
+
+def keep(days: dict[str, Counter], since: float) -> None:
+    """Add these days to DAYS. Transcripts are deleted after some weeks; the numbers per day are what shows a trend."""
+    kept = {row["day"]: row for row in map(json.loads, sg.read(DAYS).splitlines())} if DAYS.is_file() else {}
+    first = datetime.fromtimestamp(since).date().isoformat()
+    # The first day is only partly inside the period: never let it replace a whole one.
+    kept |= {day: {"day": day} | dict(found) for day, found in days.items() if day > first or day not in kept}
+    DAYS.write_text("".join(json.dumps(kept[day]) + "\n" for day in sorted(kept)), encoding="utf-8", newline="\n")
+
+
 def standing(graph: dict) -> list[tuple[int, str]]:
     """Text every session starts with."""
     files = [(sg.ROOT / "CLAUDE.md", "CLAUDE.md"), (Path.home() / ".claude" / "CLAUDE.md", "~/.claude/CLAUDE.md"),
@@ -93,11 +116,15 @@ def table(head: str, rows: list[str]) -> list[str]:
 
 def report(graph: dict, days: int) -> str:
     since = time.time() - days * 86400
-    sessions = []
+    sessions: list[dict] = []
+    days_kept: dict[str, Counter] = {}
     # A subagent's transcript lives in a folder named after the session that started it.
     for file in [*sg.TRANSCRIPTS.glob("*.jsonl"), *sg.TRANSCRIPTS.glob("*/subagents/**/*.jsonl")]:
         if file.stat().st_mtime >= since and (found := study(file, since))["calls"]:
             sessions.append(found | {"agent": file.parent != sg.TRANSCRIPTS})
+            if file.parent == sg.TRANSCRIPTS:
+                for day, count in asked(file, since).items():
+                    days_kept.setdefault(day, Counter()).update(count)
     total, by_day, day_calls, outputs, skills = Counter(), Counter(), Counter(), Counter(), Counter()
     for session in sessions:
         session["sum"] = Counter()
@@ -139,6 +166,11 @@ def report(graph: dict, days: int) -> str:
     days_offered: dict[str, Counter] = {}
     for offer in (offer for session in sessions for offer in session["offers"]):
         days_offered.setdefault(offer["day"], Counter()).update({k: v for k, v in offer.items() if k != "day"} | {"briefs": 1})
+    for day, count in by_day.items():
+        offered = days_offered.get(day, {})
+        days_kept.setdefault(day, Counter()).update(tokens=count, calls=day_calls[day], suggested=offered.get("skills", 0),
+                                                    opened=offered.get("opened", 0))
+    keep(days_kept, since)
     out += ["## Briefs: are the suggested skills opened?", ""]
     out += table("day | briefs | tokens | skills suggested | opened", [
         f"{day} | {c['briefs']} | {tokens(c['size']):,} | {c['skills']} | {c['opened']}" for day, c in sorted(days_offered.items())])
