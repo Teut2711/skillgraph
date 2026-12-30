@@ -69,6 +69,8 @@ def again(key: str, when: str, tools: list[str]) -> str:
     known = mistakes()
     if key not in known:
         raise SystemExit(f"no recorded mistake {key}")
+    for needed in (REPEATS, *([sg.RULES] if when else [])):  # all of it or nothing
+        shared.writable(needed)
     kept = repeats()
     kept[key] = sorted({*kept.get(key, []), date.today().isoformat()})
     save(kept)

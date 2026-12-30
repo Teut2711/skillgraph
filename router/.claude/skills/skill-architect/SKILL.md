@@ -10,9 +10,7 @@ changes what a rule says.
 **Not this**: wrong, stale, contradictory or badly routed text is `skill-doctor` (`/skillgraph doctor`). Asked for that
 here, say so in one line and use that skill instead.
 
-`python` means the repo's venv interpreter if it has one (here `.venv/Scripts/python.exe`).
-
-`A="python .claude/skills/skill-architect/scripts/architect_skills.py"`
+`A="sh .claude/skills/skillgraph/run.sh skill-architect/scripts/architect_skills.py"`
 
 - `$A report`: sizes, long descriptions, biggest sections.
 - `$A dupes`: paragraphs that appear in two or more places.

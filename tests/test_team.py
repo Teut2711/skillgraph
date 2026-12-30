@@ -99,11 +99,48 @@ def test_approved_against_rejected_is_asked_not_guessed(repo: Path) -> None:  # 
     assert "<<<<<<<" in path.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("name", ["repeats.json", "rules.json"])
+def test_a_change_that_cannot_be_finished_is_not_begun(repo: Path, name: str) -> None:  # noqa: F811
+    sg(repo, "learn", "deployed on friday", "never on friday")
+    key = next(m["id"] for m in state(repo)["mistakes"] if m["kind"] == "mistake")
+    conflict(repo, name, {"a": ["2026-01-01"]}, {"b": ["2026-01-01"]})
+    kept = {file.name: file.read_bytes() for file in (repo / DATA).iterdir() if file.suffix in {".md", ".json"}}
+    tried = [("again", key, "--when", "deploy")] + ([("amend", key, "x", "y")] if name == "repeats.json" else [])
+    for args in tried:
+        assert "nothing was written" in sg(repo, *args).stderr
+        for file in ("mistakes.md", name):
+            assert (repo / DATA / file).read_bytes() == kept[file]
+        assert name == "repeats.json" or not (repo / DATA / "repeats.json").exists()
+
+
+def test_a_guard_that_cannot_start_refuses_nothing(repo: Path) -> None:  # noqa: F811
+    sg(repo, "learn", "a", "b", "--when", "drop table")
+    hooks = json.loads((repo / ".claude" / "settings.json").read_text(encoding="utf-8"))["hooks"]
+    assert hooks["PreToolUse"][0]["hooks"][0]["onFailure"] == "continue"
+
+
+def test_the_dashboard_says_who(team: tuple[Path, Path]) -> None:
+    dashboard = pytest.importorskip("skillgraph.web.dashboard")
+    asha, ravi = team
+    write(asha / ".claude" / "skills" / "tide" / "SKILL.md", "---\nname: tide\ndescription: Tides\n---\n")
+    sg(asha, "learn", "asha deployed on friday", "never on friday", "--when", "deploy", "--block")
+    typed(asha, "approve never-on-friday")
+    commit(asha)
+    git(ravi, "pull", "-q", "origin", "main")
+    told = state(ravi)
+    ui = dashboard.Ui("", "", (0, 0), *[lambda *_: None] * 5)
+    pages = {name: str(dashboard.page_body(told, name, "", ui, None)) for name in ("Mistakes", "Skills", "History")}
+    assert "refuses, approved by Asha" in pages["Mistakes"] and "'Who'" in pages["Mistakes"]
+    assert all("Asha" in page for page in pages.values())
+
+
 def test_no_committed_file_names_this_machine(repo: Path) -> None:  # noqa: F811
     committed = [repo / ".claude" / "settings.json", *(repo / ".claude" / "commands").rglob("*.md"),
-                 *(repo / ".opencode").rglob("*.md")]
+                 *(repo / ".opencode").rglob("*.md"),
+                 *(ENGINE.parents[2]).glob("*/SKILL.md")]
     text = "".join(file.read_text(encoding="utf-8") for file in committed)
-    assert ".venv" not in text and "python.exe" not in text and str(repo) not in text
+    assert ".venv/" not in text and "python.exe" not in text and str(repo) not in text
+    assert "python .claude" not in text, "not every machine calls it python"
 
 
 def test_an_older_hook_is_replaced_not_doubled(repo: Path) -> None:  # noqa: F811

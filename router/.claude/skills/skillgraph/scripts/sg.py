@@ -647,7 +647,9 @@ def rewrite_mistake(key: str, new: str) -> None:
                      if line.startswith("- ") and fingerprint(line[2:])[:6] == key), (None, 0))
     if file is None:
         raise SystemExit(f"no recorded mistake {key}: it was changed or removed; read again")
-    shared.writable(file)
+    import approvals
+    for needed in (file, approvals.REPEATS):  # all of it or nothing
+        shared.writable(needed)
     rows = read(file).splitlines()
     old = rows[at][2:]
     rows[at:at + 1] = [f"- {old[:10]} {new}"] if new else []
@@ -655,7 +657,6 @@ def rewrite_mistake(key: str, new: str) -> None:
     temp.write_text("\n".join(rows) + "\n", encoding="utf-8", newline="\n")
     os.replace(temp, file)
     remember("reworded" if new else "forgotten", old)
-    import approvals
     approvals.rename(key, fingerprint(rows[at][2:])[:6] if new else "")
     if new and review_comments:
         review_comments.rename(key, fingerprint(rows[at][2:])[:6])
@@ -1152,10 +1153,13 @@ def add_hooks(target: Path, events: list[tuple[str, str]], skill: str = "skillgr
     for event, verb in events:
         groups = loaded.setdefault("hooks", {}).setdefault(event, [])
         ours = [hook for group in groups for hook in group.get("hooks", []) if named in hook.get("command", "").replace("\\", "/")]
+        if not ours:
+            ours = [{"type": "command", "command": "", "timeout": 30}]
+            groups.append({"hooks": ours})
         for hook in ours:
             hook["command"] = f"{run} {verb}"
-        if not ours:
-            groups.append({"hooks": [{"type": "command", "command": f"{run} {verb}", "timeout": 30}]})
+            if event == "PreToolUse":
+                hook["onFailure"] = "continue"  # on Windows without Git Bash a hook that cannot start would refuse every call
     if json.dumps(loaded) != before:
         settings_file.parent.mkdir(parents=True, exist_ok=True)
         settings_file.write_text(json.dumps(loaded, indent=2) + "\n", encoding="utf-8", newline="\n")

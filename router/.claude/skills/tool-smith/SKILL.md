@@ -5,9 +5,7 @@ description: "Create and improve the project's CLI tools from how agents really 
 
 # tool-smith
 
-`python` means the repo's venv interpreter if it has one (here `.venv/Scripts/python.exe`).
-
-1. **Study**: `python .claude/skills/skillgraph/scripts/sg.py tools --write`. It reads this
+1. **Study**: `sh .claude/skills/skillgraph/run.sh skillgraph/scripts/sg.py tools --write`. It reads this
    project's local agent transcripts and tracked scripts: folders that want a CLI, commands that keep failing,
    commands retyped, problems that recur, and the trend since the first study.
 2. **Read a few real calls** behind a finding before believing it. A count is a candidate, not a need.

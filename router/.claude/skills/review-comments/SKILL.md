@@ -8,7 +8,7 @@ description: "Handle the review comments the user left in the skillgraph dashboa
 Works like comments on a pull request. The user selects lines of a skill in the dashboard and writes a comment; you get
 it at the start of the next session, with the file and the line range as they are now.
 
-`RC="python .claude/skills/review-comments/scripts/review_comments.py"` (use the same Python as the repo's skillgraph hooks)
+`RC="sh .claude/skills/skillgraph/run.sh review-comments/scripts/review_comments.py"`
 
 ## Steps
 

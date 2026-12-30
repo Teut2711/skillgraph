@@ -9,14 +9,12 @@ description: "Fix skills that are wrong, stale, contradictory or routed badly: r
 **Not this**: too big, repeated or in the wrong file is `skill-architect` (`/skillgraph architect`). Asked for that here,
 say so in one line and use that skill instead. When a finding needs both, correct the text first, then shift it.
 
-`python` means the repo's venv interpreter if it has one (here `.venv/Scripts/python.exe`).
-
 Read `../skillgraph/REPO.md` first: this repo's layout, recorded mistakes and command fixes, kept current by
 `sg.py` (first run writes it, each session end improves it).
 
 0. **Wrong turns**: `sg.py review --all` (the session-end hook writes the last one to `REVIEW.md`). For each pushback,
    find the skill or missing rule that led there and `sg.py learn` it, or propose the skill edit below.
-1. **Scan**: `python .claude/skills/skillgraph/scripts/sg.py doctor [repo or skill]` lists skills without a
+1. **Scan**: `sh .claude/skills/skillgraph/run.sh skillgraph/scripts/sg.py doctor [repo or skill]` lists skills without a
    description or that will not load, broken pointers, dead paths, scripts that do not parse or that nothing mentions,
    one script run different ways, "never X" against "always X", recorded rules no skill states, and routing faults. Read `mistakes.md` beside it too.
 2. **Check each finding yourself** (open the line, `git log -L`). A finding is a candidate, not a verdict.

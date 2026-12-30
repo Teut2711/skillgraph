@@ -51,7 +51,7 @@ flowchart LR
     A -->|retyped chores| T[tool-smith: propose a CLI] --> S
 ```
 
-| Command (`python .claude/skills/skillgraph/scripts/sg.py ...`) | Does |
+| Command (`sh .claude/skills/skillgraph/run.sh skillgraph/scripts/sg.py ...`) | Does |
 |---|---|
 | `brief "<the ask>"` | what to read for this task |
 | `learn "<what went wrong>" "<rule>"` | records a mistake; later briefs show it |
@@ -88,7 +88,8 @@ submodule its own empty mistakes and routing files, to commit in that repo; `rep
 
 Commit what the installer adds. The hooks name no path or Python of your machine, so they run on every clone: with the Python
 that `install.sh` made there, else any Python 3.12 or newer, else `uv`. A teammate who has none of these is told so once per
-session, and nothing else happens. On Windows the hooks need Git Bash, which comes with Git for Windows.
+session, and nothing else happens. On Windows the hooks need Git Bash, which comes with
+Git for Windows; without it they do nothing, rules included.
 
 | In git, for everybody | Only on your machine |
 |---|---|
@@ -96,7 +97,7 @@ session, and nothing else happens. On Windows the hooks need Git Bash, which com
 
 - **Who**: the dashboard shows who recorded each mistake, added each skill and approved each rule, by their git `user.name`
   (never the address). For mistakes it is `git blame`: a line only on your disk is yours, a reworded one its last editor's.
-- **Two people add a mistake**: no conflict, git keeps both lines. If one rewords a line while the other adds one right next to
+- **Two people add a mistake**: no conflict when git merges or pulls on your machine, it keeps both lines. If one rewords a line while the other adds one right next to
   it, both wordings can stay: forget one.
 - **A conflict in the JSON files**: hooks and rules go on with both sides, and nothing is written there until
   `sg.py resolve` joins them. Where they contradict each other it asks, and `--take top` or `bottom` settles it.

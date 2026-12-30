@@ -9,13 +9,11 @@ argument-hint: "[help | init | scan | dashboard [stop] | learn | usage | doctor 
 A small set of skills and scripts that creates and manages more skills over time, from recorded mistakes, rewards and
 repeated work, so the user does not have to correct the same thing twice.
 
-`python` means the repo's venv interpreter if it has one (here `.venv/Scripts/python.exe`).
-
 Generic. `install.sh` gives it its own environment (`.venv` beside this file, made with `uv`), so any repo can run it.
 The engine is standard library only: no package is installed, and the dashboard fetches its own the first time it is opened. Into another repo: `sg.py install <repo>`. Project facts live in `config.json` (where skills, docs and ledgers are),
 `curated.json` (words people use for each skill, plus held-out test prompts) and `mistakes.md`.
 
-`SG="python .claude/skills/skillgraph/scripts/sg.py"`
+`SG="sh .claude/skills/skillgraph/run.sh skillgraph/scripts/sg.py"` (from the main folder; `run.sh` finds a Python on any machine)
 
 ## Setting up
 
