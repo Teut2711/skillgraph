@@ -334,6 +334,21 @@ def test_a_suggested_skill_earns_half(repo: Path, tmp_path: Path) -> None:
     assert scores == {"ledger-sync": 0.5, "billing-invoice-export": 1}
 
 
+def test_a_session_closed_before_its_first_prompt_is_not_reviewed(repo: Path, tmp_path: Path) -> None:
+    data = repo / ".claude" / "skills" / "skillgraph"
+    (data / "REVIEW.md").write_text("the last review\n", encoding="utf-8")
+    for event in ({"transcript_path": str(tmp_path / "never-written.jsonl")}, {}):
+        done = subprocess.run(
+            [sys.executable, str(data / "scripts" / "sg.py"), "review", "--hook"],
+            input=json.dumps(event),
+            cwd=repo,
+            capture_output=True,
+            encoding="utf-8",
+        )
+        assert (done.returncode, done.stderr) == (0, "")
+    assert (data / "REVIEW.md").read_text(encoding="utf-8") == "the last review\n"
+
+
 def test_a_file_as_new_as_the_index_rebuilds_it(repo: Path) -> None:
     sg(repo, "build")
     data = repo / ".claude" / "skills" / "skillgraph"

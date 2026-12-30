@@ -1435,8 +1435,10 @@ def main() -> None:
     if args.command == "review":
         if args.hook:
             sys.stdin.reconfigure(encoding="utf-8")
-            files = [Path(path) for path in [json.load(sys.stdin).get("transcript_path")] if path]
-            REVIEW.write_text(review(graph, files) + "\n", encoding="utf-8")
+            transcript = Path(json.load(sys.stdin).get("transcript_path") or "")
+            if not transcript.is_file():
+                return  # closed before the first prompt: Claude Code names a transcript it never wrote
+            REVIEW.write_text(review(graph, [transcript]) + "\n", encoding="utf-8")
             doctor_notes(build())
             return
         files = sorted(TRANSCRIPTS.glob("*.jsonl"), key=lambda f: f.stat().st_mtime)
