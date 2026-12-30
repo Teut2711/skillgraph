@@ -464,7 +464,7 @@ def test_scan_says_what_changed(meta: Path) -> None:
 def test_help_is_answered_without_a_model_call(repo: Path, typed: str) -> None:
     answer = json.loads(sg(repo, "hook", stdin=json.dumps({"prompt": typed})).stdout)
     assert answer["decision"] == "block"
-    assert "/skillgraph:dashboard" in answer["reason"]
+    assert "/skillgraph dashboard" in answer["reason"]
     assert (repo / ".claude" / "commands" / "skillgraph" / "scan.md").is_file()
 
 
@@ -479,7 +479,61 @@ def test_a_tip_is_shown_at_a_new_session_only(repo: Path) -> None:
 
 def test_both_editors_get_menu_commands_that_run(repo: Path) -> None:
     for editor in (".claude", ".opencode"):
-        for name in ("help", "scan", "dashboard", "dashboard-stop", "learn", "tokens", "doctor", "tools"):
+        for name in ("help", "scan", "dashboard", "dashboard-stop", "learn", "usage", "doctor", "architect", "tools"):
             text = (repo / editor / "commands" / "skillgraph" / f"{name}.md").read_text(encoding="utf-8")
             assert text.startswith('---\ndescription: "')
-    assert "/skillgraph:scan" in sg(repo, "help").stdout
+    assert "/skillgraph scan" in sg(repo, "help").stdout
+    assert (repo / ".opencode" / "commands" / "skillgraph.md").is_file()
+
+
+def test_opencode_help_does_not_claim_to_be_free(repo: Path) -> None:
+    said = sg(repo, "help", "opencode").stdout
+    assert "/skillgraph scan" in said and "no tokens" not in said
+
+
+def test_install_from_an_installed_copy_names_the_targets_python(repo: Path, tmp_path: Path) -> None:
+    command = repo / ".claude" / "commands" / "skillgraph" / "usage.md"
+    command.write_text(command.read_text(encoding="utf-8").replace("`python", "`./gone/python.exe"), encoding="utf-8")
+    other = tmp_path / "other"
+    other.mkdir()
+    sg(repo, "install", str(other))
+    assert "gone" not in (other / ".claude" / "commands" / "skillgraph" / "usage.md").read_text(encoding="utf-8")
+
+
+def test_help_the_menu_and_install_sh_name_the_same_commands(repo: Path) -> None:
+    router = ENGINE.parents[4]
+    listed = set(re.findall(r"^  /skillgraph (\w+(?: stop)?)", sg(repo, "help").stdout, re.M))
+    menu = {f.stem.replace("-", " ") for f in (router / ".claude" / "commands" / "skillgraph").glob("*.md")}
+    assert listed == menu
+    script = (router / "install.sh").read_text(encoding="utf-8")
+    shipped = {f.relative_to(router).as_posix() for f in router.rglob("*.md") if "commands" in f.parts}
+    assert shipped <= set(re.findall(r"\S+\.md", script))
+
+
+@pytest.mark.parametrize(
+    ("typed", "told"),
+    [
+        ("/skillgraph docter", "/skillgraph doctor"),
+        ("/skillgraph tokens", "/skillgraph usage"),
+        ("/skillgraph architecture main", "/skillgraph architect main"),
+        ("/skillgraph doctor nowhere", "Repos: main"),
+        ("/skillgraph scan main", "always covers every repo"),
+    ],
+)
+def test_a_wrong_call_is_told_what_to_type(repo: Path, typed: str, told: str) -> None:
+    answer = json.loads(sg(repo, "hook", stdin=json.dumps({"prompt": typed})).stdout)
+    assert answer["decision"] == "block" and told in answer["reason"]
+
+
+@pytest.mark.parametrize("typed", ["/skillgraph doctor", "/skillgraph doctor main", "/skillgraph:architect ledger-sync",
+                                   "/skillgraph architect purge", "/skillgraph learn", "/skillgraph why is it slow"])
+def test_a_right_call_or_a_request_reaches_the_agent(repo: Path, typed: str) -> None:
+    assert '"decision"' not in sg(repo, "hook", stdin=json.dumps({"prompt": typed})).stdout
+
+
+def test_doctor_on_one_repo_or_skill(repo: Path) -> None:
+    everything = sg(repo, "doctor").stdout.splitlines()
+    one = sg(repo, "doctor", "ledger-sync").stdout.splitlines()
+    assert all("ledger-sync" in line for line in one if line != "no findings")
+    assert sg(repo, "doctor", "main").stdout.splitlines() == everything
+    assert "No repo or skill" in sg(repo, "doctor", "nowhere").stderr

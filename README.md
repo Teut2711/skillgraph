@@ -60,7 +60,7 @@ flowchart LR
 | `tools` | studies local agent transcripts: scripts that want a CLI, failing and retyped commands, trend |
 | `new <name> "<what>" "<asked as>"` | scaffolds a project tool |
 | `usage --days 7` | token report: by kind, day and session, what loads every time, what to change |
-| `doctor`, `eval` | routing health and accuracy on your own prompts |
+| `doctor [repo or skill]`, `eval` | routing health and accuracy on your own prompts |
 
 ### A repo of repos
 
@@ -88,7 +88,7 @@ See and correct what it learned without knowing the folders. From your repo root
 Type this in Claude Code. The prompt hook handles it, so no model is called and it costs no tokens:
 
 ```text
-/skillgraph:help               # lists the commands; typing /skillgraph shows them all in the menu (opencode: /skillgraph/help)
+/skillgraph help               # lists the commands; they are also in the / menu with descriptions
 /skillgraph dashboard          # starts it and opens your browser
 /skillgraph dashboard stop
 ```
@@ -141,7 +141,7 @@ Skills are found in nested folders too; a short pointer page is followed to the 
 overwrites a repo's own skill of the same name. `doctor` also flags skills a runtime would silently skip, broken
 pointers and scripts that do not parse.
 
-Companion skills: `hook-plugin` (writing hooks and plugins), `skill-architect` (bloat), `skill-doctor` (wrong or stale text), `tool-smith` (CLI tools).
+Companion skills: `hook-plugin` (writing hooks and plugins), `skill-architect` (is it in the right place and size), `skill-doctor` (is it right), `tool-smith` (CLI tools).
 A cheap model can do the reading: [opencode](https://opencode.ai) summarizes each skill once, and the brief injects
 that two-line gist. Off until `config.yaml` turns it on . Only the skills you list are ever sent.
 
@@ -159,8 +159,8 @@ Measured on the repo it was built in (22 test prompts with a known answer, a sma
 top three 19; 5 of 6 unrelated prompts left alone. Scoring rules were tuned after looking at misses, so read it
 as optimistic. Everything runs locally unless you enable opencode. A `config.yaml` needs PyYAML.
 
-To remove it: delete `.claude/skills/{skillgraph,skill-architect,skill-doctor,tool-smith}`, `.opencode/plugins/skillgraph`
-and the two `sg.py` entries in `.claude/settings.json`.
+To remove it: delete `.claude/skills/{skillgraph,skill-architect,skill-doctor,tool-smith}`, `.claude/commands/skillgraph`,
+`.opencode/commands/skillgraph*`, `.opencode/plugins/skillgraph` and the `sg.py` entries in `.claude/settings.json`.
 
 ## Install
 

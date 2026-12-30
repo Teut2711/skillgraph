@@ -1,9 +1,11 @@
 """`/skillgraph`, `help`, `scan` and `dashboard` typed in the chat: answered by the prompt hook, with no model call."""
 from __future__ import annotations
 
+import difflib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -17,24 +19,33 @@ import sg
 
 # bare /skillgraph means help; /skillgraph:scan (the menu entry) is the same as /skillgraph scan
 ASKED = r"\s*/skillgraph(?:(?:\s+|:)(help|dashboard(?:[\s-]+stop)?|scan))?\s*$"
-HELP = """Type / then skillgraph to see these in the menu. No tokens used:
-  /skillgraph:help            this list
-  /skillgraph:scan            read the skills again, list what changed
-  /skillgraph:dashboard       mistakes, skills, tokens in your browser
-  /skillgraph:dashboard-stop
+HELP = """Type these (no tokens used):
+  /skillgraph help            this list
+  /skillgraph scan            read the skills again, list what changed
+  /skillgraph dashboard       mistakes, skills, tokens in your browser
+  /skillgraph dashboard stop
 Done by the agent:
-  /skillgraph:learn           after a correction, so it is not repeated
-  /skillgraph:tokens          token report
-  /skillgraph:doctor          broken, stale or contradictory skills
-  /skillgraph:tools           turn a repeated chore into a command"""
+  /skillgraph learn           after a correction, so it is not repeated
+  /skillgraph usage           token report: where the tokens went
+  /skillgraph doctor          is the text right? wrong, stale, contradictory, badly routed
+  /skillgraph architect       is it in the right place? too big, repeated, to split
+  /skillgraph tools           turn a repeated chore into a command
+learn, doctor and architect take a repo: /skillgraph doctor backend (main = the main folder).
+Each is also in the / menu, with its description."""
 TIPS = (
-    "/skillgraph:help lists the commands",
-    "/skillgraph:dashboard shows mistakes, skills and tokens, with no tokens used",
-    "/skillgraph:scan says what changed since the last scan",
-    "after a correction, /skillgraph:learn remembers it",
-    "/skillgraph:tokens says where your tokens went",
-    "/skillgraph:tools turns a repeated chore into a command",
+    "/skillgraph help lists the commands",
+    "/skillgraph dashboard shows mistakes, skills and tokens, with no tokens used",
+    "/skillgraph scan says what changed since the last scan",
+    "after a correction, /skillgraph learn remembers it",
+    "/skillgraph usage says where your tokens went",
+    "/skillgraph tools turns a repeated chore into a command",
 )
+WHOLE = ("help", "scan", "dashboard", "usage", "tools")  # always about every repo
+PLACED = ("doctor", "architect")                        # take a repo or a skill
+VERBS = (*WHOLE, *PLACED, "learn")
+MEANT = {"tokens": "usage", "skill-doctor": "doctor", "skill-architect": "architect", "architecture": "architect",
+         "slim": "architect", "size": "architect", "tool-smith": "tools", "tool": "tools", "remember": "learn"}
+STEPS = ("report", "dupes", "concerns", "purge", "split")  # words of the architect's own
 SOURCE = "skillgraph-py[web] @ git+https://github.com/Teut2711/skillgraph"
 PORTS = range(8765, 8775)
 STATE = sg.DATA / "dashboard.json"
@@ -139,6 +150,29 @@ def stop() -> str:
     return "Dashboard stopped."
 
 
+def help_for(editor: str) -> str:
+    """opencode sends every command through the model, so it uses tokens there."""
+    return HELP.replace(" (no tokens used)", "") if editor == "opencode" else HELP
+
+
+def redirect(prompt: str) -> str:
+    """What to type instead, for a wrong command or repo; "" when the call is fine or is a request in words."""
+    typed = re.fullmatch(r"\s*/skillgraph(?:\s+|:)([\w-]+)(?:\s+([\w./-]+))?\s*", prompt)
+    if not typed:
+        return ""
+    verb, where = typed[1].lower(), typed[2] or ""
+    if verb not in VERBS:
+        if where and sg.unknown_place(where):
+            return ""
+        close = [MEANT[verb]] if verb in MEANT else difflib.get_close_matches(verb, VERBS, 1, 0.7)
+        return f'No command "{verb}". Type: /skillgraph {" ".join([close[0], *filter(None, [where])])}' if close else ""
+    if verb in PLACED and where and where not in STEPS:
+        return sg.unknown_place(where)
+    if verb in WHOLE and where in {"main", *sg.INNER}:
+        return f"/skillgraph {verb} always covers every repo: leave out {where}. For one repo: /skillgraph doctor {where}"
+    return ""
+
+
 def reply(word: str) -> str:
     """The hook's answer: blocking the prompt means no model call, and the reason is shown to the user."""
     try:
@@ -151,5 +185,9 @@ def reply(word: str) -> str:
             said = stop() if word.endswith("stop") else start()
     except (OSError, RuntimeError, ValueError) as problem:
         said = f"/skillgraph {word} failed: {problem}"
+    return answer(said)
+
+
+def answer(said: str) -> str:
     quiet = {"hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True}
     return json.dumps({"decision": "block", "reason": said, "hookSpecificOutput": quiet}, ensure_ascii=False)

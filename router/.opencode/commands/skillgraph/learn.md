@@ -2,4 +2,4 @@
 description: "Remember a mistake so it is not repeated"
 ---
 
-Record the mistake just corrected (or $ARGUMENTS) with `python .claude/skills/skillgraph/scripts/sg.py learn`, as the skillgraph skill says.
+Record the mistake just corrected (or $ARGUMENTS) with `python .claude/skills/skillgraph/scripts/sg.py learn`, as the skillgraph skill says. If the first word is a repo, pass it as `--repo`.

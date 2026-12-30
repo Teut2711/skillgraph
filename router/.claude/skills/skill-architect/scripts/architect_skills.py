@@ -1,9 +1,9 @@
 """Where do skill files cost the most context, and move one long section out without losing it.
 
-    architect_skills.py report                                  sizes, long descriptions, largest sections
-    architect_skills.py dupes                                   paragraphs repeated across skills
-    architect_skills.py concerns                                skills full of dated incident detail
-    architect_skills.py purge [--apply]                         move big reference sections of oversize skills out
+    architect_skills.py report [repo]                           sizes, long descriptions, largest sections
+    architect_skills.py dupes [repo]                            paragraphs repeated across skills
+    architect_skills.py concerns [repo]                         skills full of dated incident detail
+    architect_skills.py purge [repo] [--apply]                  move big reference sections of oversize skills out
     architect_skills.py split <skill> --heading "..." [--apply] move a section to reference/ (dry run without --apply)
 """
 from __future__ import annotations
@@ -15,7 +15,7 @@ from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skillgraph" / "scripts"))
-from sg import skill_dirs  # noqa: E402  (one definition of where skills are)
+from sg import INNER, ROOT, home_of, rel, skill_dirs  # noqa: E402  (one definition of where skills are)
 
 BIG_FILE = 15_000
 BIG_DESCRIPTION = 400
@@ -24,8 +24,10 @@ KEEP = re.compile(r"must|first|every time|gotcha|pitfall|mistake|important|requi
 DEFINITION = re.compile(r"^ {0,3}\[([^\]\n]+)\]:\s*\S+.*$", re.M)
 
 
-def skill_pages() -> dict[str, Path]:
-    return {name: folder / "SKILL.md" for name, folder in sorted(skill_dirs().items())}
+def skill_pages(repo: str = "") -> dict[str, Path]:
+    """Every skill, or those of one repo ("main" is the main folder and the user's own)."""
+    pages = {name: folder / "SKILL.md" for name, folder in sorted(skill_dirs().items())}
+    return {n: p for n, p in pages.items() if not repo or (home_of(rel(p)) or "main") == repo}
 
 
 def text_of(path: Path) -> str:
@@ -57,8 +59,12 @@ def sections_of(text: str) -> list[tuple[str, int, int]]:
     return out
 
 
-def report() -> None:
-    files = {(name, path): text_of(path) for name, path in skill_pages().items()}
+def report(repo: str) -> None:
+    for name, folder in {"main": ROOT, **INNER}.items():
+        for guide in ("CLAUDE.md", "AGENTS.md"):
+            if repo in ("", name) and (folder / guide).is_file() and (size := len(text_of(folder / guide))) > BIG_FILE:
+                print(f"{rel(folder / guide)} is {size:,} characters, paid on every session: move detail into skills")
+    files = {(name, path): text_of(path) for name, path in skill_pages(repo).items()}
     print(f"{len(files)} skills, {sum(map(len, files.values())):,} characters of SKILL.md\n")
     for (name, _), text in sorted(files.items(), key=lambda item: -len(item[1]))[:15]:
         print(f"{len(text):>8,}  {name}")
@@ -72,11 +78,12 @@ def report() -> None:
     print(f"\n{len(wordy)} descriptions over {BIG_DESCRIPTION} characters (every prompt pays for these)")
     for size, name in wordy:
         print(f"{size:>8,}  {name}")
+    print("\nSize and place only. Wrong, stale or badly routed text: /skillgraph doctor")
 
 
-def dupes() -> None:
+def dupes(repo: str) -> None:
     seen: dict[str, set[str]] = defaultdict(set)
-    for name, path in skill_pages().items():
+    for name, path in skill_pages(repo).items():
         for block in re.split(r"\n\s*\n", text_of(path)):
             flat = " ".join(block.split())
             if len(flat) >= 200 and not flat.startswith("|"):
@@ -127,9 +134,9 @@ def split(name: str, heading: str, apply: bool) -> None:
     path.write_text(rest, encoding="utf-8", newline=newline)
 
 
-def purge(apply: bool) -> None:
+def purge(apply: bool, repo: str) -> None:
     """Oversize skills: move their largest movable sections to reference/ until they fit."""
-    for name, path in skill_pages().items():
+    for name, path in skill_pages(repo).items():
         left = len(text_of(path))
         if left <= BIG_FILE:
             continue
@@ -151,9 +158,9 @@ def purge(apply: bool) -> None:
             print(f"{name}: still {left:,} characters; the rest is rules and workflow, edit by hand with the user")
 
 
-def concerns() -> None:
+def concerns(repo: str) -> None:
     """A skill that tells one incident's story belongs partly in a note: dated lines are the sign."""
-    for name, path in skill_pages().items():
+    for name, path in skill_pages(repo).items():
         dated = [n for n, line in enumerate(text_of(path).split("\n"), 1) if re.search(r"\b20\d\d-\d\d-\d\d\b", line)]
         if len(dated) >= 3:
             print(f"{len(dated):>4} dated lines  {name}  (first at line {dated[0]})")
@@ -163,23 +170,24 @@ def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("report")
-    commands.add_parser("dupes")
-    commands.add_parser("concerns")
-    commands.add_parser("purge").add_argument("--apply", action="store_true")
+    for name in ("report", "dupes", "concerns", "purge"):
+        step = commands.add_parser(name)
+        step.add_argument("repo", nargs="?", default="", choices=["", "main", *INNER], help="one repo (default: every one)")
+        if name == "purge":
+            step.add_argument("--apply", action="store_true")
     move = commands.add_parser("split")
     move.add_argument("skill")
     move.add_argument("--heading", required=True)
     move.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     if args.command == "report":
-        report()
+        report(args.repo)
     elif args.command == "dupes":
-        dupes()
+        dupes(args.repo)
     elif args.command == "concerns":
-        concerns()
+        concerns(args.repo)
     elif args.command == "purge":
-        purge(args.apply)
+        purge(args.apply, args.repo)
     else:
         split(args.skill, args.heading, args.apply)
 

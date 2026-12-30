@@ -38,8 +38,9 @@ for file in \
     .claude/commands/skillgraph/dashboard.md \
     .claude/commands/skillgraph/dashboard-stop.md \
     .claude/commands/skillgraph/learn.md \
-    .claude/commands/skillgraph/tokens.md \
+    .claude/commands/skillgraph/usage.md \
     .claude/commands/skillgraph/doctor.md \
+    .claude/commands/skillgraph/architect.md \
     .claude/commands/skillgraph/tools.md \
     .claude/skills/skillgraph/.gitignore \
     .claude/skills/skillgraph/scripts/sg.py \
@@ -66,9 +67,11 @@ for file in \
     .opencode/commands/skillgraph/dashboard.md \
     .opencode/commands/skillgraph/dashboard-stop.md \
     .opencode/commands/skillgraph/learn.md \
-    .opencode/commands/skillgraph/tokens.md \
+    .opencode/commands/skillgraph/usage.md \
     .opencode/commands/skillgraph/doctor.md \
+    .opencode/commands/skillgraph/architect.md \
     .opencode/commands/skillgraph/tools.md \
+    .opencode/commands/skillgraph.md \
     .opencode/plugins/skillgraph/index.ts; do
     mkdir -p "$stage/$(dirname "$file")"
     curl -fsSL "$base/$file" -o "$stage/$file"

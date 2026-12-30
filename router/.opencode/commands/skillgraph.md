@@ -1,0 +1,8 @@
+---
+description: "help | scan | dashboard [stop] | learn | usage | doctor | architect | tools"
+---
+
+The user typed `/skillgraph $ARGUMENTS`. Run `python .claude/skills/skillgraph/scripts/sg.py <command>` and show the output:
+nothing or `help` = `help opencode`; `scan`, `dashboard`, `dashboard stop`, `usage`, `doctor`, `tools` = the same word.
+`learn` = record the mistake just corrected, as the skillgraph skill says. `architect` = use the skill-architect skill. `doctor`, `architect` and `learn` take a repo as the second word.
+A misspelt or unknown command: run `help opencode` and say which one was probably meant. Anything else is a task for that skill.

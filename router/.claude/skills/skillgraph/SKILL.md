@@ -1,7 +1,7 @@
 ---
 name: skillgraph
 description: "Route a task to the right skill, section and past mistake; learn from outcomes; turn repeated chores into tools. Use before a non-trivial task, after a correction, or when asked to build a project tool."
-argument-hint: "[help | scan | dashboard [stop]]"
+argument-hint: "[help | scan | dashboard [stop] | learn | usage | doctor | architect | tools]"
 ---
 
 # skillgraph
@@ -19,8 +19,13 @@ Generic. `install.sh` gives it its own environment (`.venv` beside this file, ma
 
 ## Hints
 
-In opencode the same commands are `/skillgraph/help`, `/skillgraph/scan` and so on. In Claude Code, typing `/skillgraph` shows the `/skillgraph:*` commands in the menu, each with its description. `/skillgraph` or
-`/skillgraph:help` lists them (no model call), and a new or cleared session shows one tip.
+Commands are typed with a space, the same in Claude Code and opencode: `/skillgraph help`, `scan`, `dashboard [stop]`,
+`learn`, `usage`, `doctor` (skill `skill-doctor`), `architect` (skill `skill-architect`), `tools`. The `/` menu also lists each with its description, and a new or
+cleared session shows one tip.
+
+`learn`, `doctor` and `architect` take a repo as the second word: `/skillgraph doctor backend` (`main` = the main folder);
+the others always cover every repo. Doctor asks whether the text is right, architect whether it is in the right place and
+size. In Claude Code a wrong command or repo name is answered with the one to type.
 
 ## Loop
 
@@ -47,7 +52,7 @@ under its `.claude/skills`; the main folder keeps what is shared. The brief lead
 `learn` and `new` write to the part you are in, or the one given with `--repo <path>` (`--repo main` for the main folder).
 A part's files are committed in that part's repo.
 
-A new submodule or skill is picked up by itself at the next request. `/skillgraph scan` typed in the chat (no model call), or
+A new submodule or skill is picked up by itself at the next request. `/skillgraph scan` typed in the chat (no model call in Claude Code), or
 `$SG scan`, reads everything again and lists what changed since the last scan: repos, skills, mistakes, problems, commits.
 Install and scan also set up each submodule: an empty `mistakes.md` and `curated.json` of its own. `repos_skip` keeps a
 submodule that is somebody else's code untouched.

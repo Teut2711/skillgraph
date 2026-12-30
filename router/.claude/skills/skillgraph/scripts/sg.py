@@ -6,7 +6,7 @@
     sg.py review [--all]                         wrong turns in past sessions: rewards, command fixes, pushback
     sg.py summarize                              opencode writes the gist the brief injects, per changed skill
     sg.py ask "<question>" [--file f]            general information from opencode (model in config.yaml)
-    sg.py doctor                                 what is broken, stale or contradictory in the skills
+    sg.py doctor [repo or skill]                 what is broken, stale or contradictory in the skills
     sg.py usage [--days 7]                       token report for the user, saved to USAGE.md
     sg.py decide <id> approved|rejected|deferred verdict on a doctor finding; rejected ones stay hidden
     sg.py eval                                   router accuracy on curated test prompts
@@ -15,7 +15,7 @@
     sg.py forget <id>                            drop a recorded mistake; its text stays in history.jsonl
     sg.py new <name> "<what>" "<asked as>"       scaffold a project tool (skill + script + routing row)
     sg.py hook                                   the brief, for Claude Code's UserPromptSubmit hook
-    sg.py help                                   the commands, as /skillgraph:help lists them
+    sg.py help                                   the commands, as /skillgraph help lists them
     sg.py dashboard [stop]                       start or stop the dashboard
     sg.py hint                                   one tip at session start (SessionStart hook)
     sg.py stop                                   at each stop: ask for one missing lesson or skill (Stop hook)
@@ -31,6 +31,7 @@ Everything is derived from disk. Curated routing rows live in curated.json.
 from __future__ import annotations
 
 import argparse
+import difflib
 import fnmatch
 import hashlib
 import json
@@ -286,7 +287,7 @@ def inputs() -> list[Path]:
         files += [folder / "SKILL.md", *folder.glob("scripts/*"), *folder.glob("memories/*.md"),
                   *folder.glob("reference/*.md")]
     for folder in DOC_DIRS:
-        files += folder.rglob("*.md")
+        files += (f for f in folder.rglob("*.md") if f.parent.name != "skillgraph")
     return [f for f in files if f.is_file()]
 
 
@@ -391,7 +392,7 @@ def build() -> dict:
     docs = []
     for folder in DOC_DIRS:
         for file in sorted(folder.rglob("*.md")):
-            if file.stem not in {"INDEX", "README"}:
+            if file.stem not in {"INDEX", "README"} and file.parent.name != "skillgraph":
                 text = read(file)
                 head = " ".join(h["heading"] for h in headings(text))
                 docs.append({"file": rel(file), "text": f"{file.stem.replace('-', ' ')} {text[:600]} {head}"})
@@ -917,9 +918,6 @@ def findings(graph: dict) -> list[dict]:
         if first[:1] != [task["skill"]]:
             out.append(f"ambiguous: '{task['task']}' is {task['skill']}, router says {first[:1] or 'none'}")
     own = {n: s for n, s in graph["skills"].items() if not s["file"].startswith(("~", "/")) and s["file"][1:2] != ":"}
-    for guide in ("CLAUDE.md", "AGENTS.md"):
-        if (ROOT / guide).is_file() and (size := len(read(ROOT / guide))) > 15_000:
-            out.append(f"{guide} is {size:,} characters, paid on every session: move detail into skills")
     out += checks.interpreter_drift(own)
     out += checks.contradictions(own)
     out += checks.unstated_rules(graph["lessons"], own)
@@ -935,9 +933,29 @@ def findings(graph: dict) -> list[dict]:
     return [{"id": key, "text": finding, "verdict": verdicts.get(key, "")} for key, finding in zip(keys, out, strict=True)]
 
 
-def doctor(graph: dict) -> str:
+def unknown_place(where: str) -> str:
+    """Why `where` is neither a repo nor a skill, or "" when it is one."""
+    if where in {"main", *INNER, *skill_dirs()}:
+        return ""
+    close = difflib.get_close_matches(where, ["main", *INNER, *skill_dirs()], 1)
+    return f'No repo or skill called "{where}".' + (f" Did you mean {close[0]}?" if close else "") \
+        + f" Repos: {', '.join(['main', *INNER])}."
+
+
+def concerns(graph: dict, text: str, where: str) -> bool:
+    """Is this finding about that repo ("main" = the main folder) or that skill?"""
+    def names(skill: str) -> bool:
+        return bool(re.search(rf"(?<![\w-]){re.escape(skill)}(?![\w-])", text))
+    if where not in {"main", *INNER}:
+        return names(where)
+    held = {repo for repo in INNER if f"{repo}/" in text} | {s["repo"] for n, s in graph["skills"].items() if s["repo"] and names(n)}
+    return where in held if where != "main" else not held
+
+
+def doctor(graph: dict, where: str = "") -> str:
     return "\n".join(f"{f['id']} {f['text']}" + (f"  [{f['verdict']}]" if f["verdict"] else "")
-                     for f in findings(graph) if f["verdict"] != "rejected") or "no findings"
+                     for f in findings(graph) if f["verdict"] != "rejected" and (not where or concerns(graph, f["text"], where))
+                     ) or "no findings"
 
 
 def evaluate(graph: dict) -> str:
@@ -1020,7 +1038,7 @@ def add_hooks(target: Path, events: list[tuple[str, str]], skill: str = "skillgr
         settings_file.write_text(json.dumps(loaded, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
-COMMANDS = ("help", "scan", "dashboard", "dashboard-stop", "learn", "tokens", "doctor", "tools")
+COMMANDS = ("help", "scan", "dashboard", "dashboard-stop", "learn", "usage", "doctor", "architect", "tools")
 ENGINE = ["skills/skillgraph/SKILL.md",
           *(f"commands/skillgraph/{name}.md" for name in COMMANDS),
           "skills/skillgraph/.gitignore", "skills/skillgraph/scripts/sg.py",
@@ -1032,7 +1050,7 @@ ENGINE = ["skills/skillgraph/SKILL.md",
           "skills/skill-doctor/.gitignore", "skills/review-comments/SKILL.md", "skills/review-comments/.gitignore",
           "skills/review-comments/scripts/review_comments.py", "skills/tool-smith/SKILL.md", "skills/hook-plugin/SKILL.md"]
 PLUGIN = ".opencode/plugins/skillgraph/index.ts"
-OPENCODE = [PLUGIN, *(f".opencode/commands/skillgraph/{name}.md" for name in COMMANDS)]
+OPENCODE = [PLUGIN, ".opencode/commands/skillgraph.md", *(f".opencode/commands/skillgraph/{name}.md" for name in COMMANDS)]
 
 
 def install(target: Path) -> str:
@@ -1054,10 +1072,13 @@ def install(target: Path) -> str:
             copy.parent.mkdir(parents=True, exist_ok=True)
             copy.write_bytes(origin.read_bytes())
     # The menu commands name the engine's own Python where there is one (PyYAML is installed there).
-    if venv := repo_python(target):
-        for command in (*target.glob(".claude/commands/skillgraph/*.md"), *target.glob(".opencode/commands/skillgraph/*.md")):
-            text = command.read_bytes().decode("utf-8")
-            command.write_bytes(text.replace("python .claude/", f"./{venv} .claude/").encode("utf-8"))
+    venv = repo_python(target)
+    python = f"./{venv}" if venv else ("python" if os.name == "nt" else "python3")
+    for command in (*target.glob(".claude/commands/skillgraph/*.md"), *target.glob(".opencode/commands/skillgraph/*.md"),
+                    *target.glob(".opencode/commands/skillgraph.md")):
+        text = command.read_bytes().decode("utf-8")
+        named = re.sub(r"[^\s`]+(?= \.claude/skills/skillgraph/scripts/sg\.py)", lambda _: python, text)
+        command.write_bytes(named.encode("utf-8"))
     if kept:
         print(f"kept this repo's own: {', '.join(sorted(kept))}")
     events = [("UserPromptSubmit", "hook"), ("SessionStart", "hint"), ("Stop", "stop"), ("SessionEnd", "review --hook")]
@@ -1116,12 +1137,16 @@ def main() -> None:
     verdict.add_argument("status", choices=["approved", "rejected", "deferred"])
     sub.add_parser("usage").add_argument("--days", type=int, default=7)
     sub.add_parser("dashboard").add_argument("stop", nargs="?", choices=["stop"])
-    for name in ("help", "doctor", "eval", "build", "hook", "hint", "guard", "stop", "state", "repos", "scan"):
+    sub.add_parser("help").add_argument("editor", nargs="?", choices=["opencode"])
+    sub.add_parser("doctor").add_argument("where", nargs="?", default="", help="one repo (main: the main folder) or one skill")
+    for name in ("eval", "build", "hook", "hint", "guard", "stop", "state", "repos", "scan"):
         sub.add_parser(name)
     args = parser.parse_args()
 
     if args.command == "learn" and args.skill and args.skill not in skill_dirs():
         raise SystemExit(f"unknown skill: {args.skill}")
+    if args.command == "doctor" and args.where and (why := unknown_place(args.where)):
+        raise SystemExit(why)
     if args.command == "scan":
         import scan
         print(scan.scan())
@@ -1190,7 +1215,7 @@ def main() -> None:
         return
     if args.command == "help":
         import launch
-        print(launch.HELP)
+        print(launch.help_for(args.editor))
         return
     if args.command == "dashboard":
         import launch
@@ -1211,6 +1236,9 @@ def main() -> None:
         import launch
         if asked := re.match(launch.ASKED, prompt):
             print(launch.reply(asked[1] or "help"))
+            return
+        if instead := launch.redirect(prompt):
+            print(launch.answer(instead))
             return
         if len(words(prompt)) < 3:
             return
@@ -1257,7 +1285,7 @@ def main() -> None:
         import state
         print(json.dumps(state.collect(graph), ensure_ascii=False))
     elif args.command == "doctor":
-        print(doctor(graph))
+        print(doctor(graph, args.where))
     elif args.command == "eval":
         print(evaluate(graph))
     else:
