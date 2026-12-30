@@ -49,6 +49,14 @@ def sg(repo: Path, *args: str, stdin: str | None = None) -> subprocess.Completed
     return subprocess.run([sys.executable, str(engine), *args], input=stdin, capture_output=True, encoding="utf-8")
 
 
+def typed(repo: Path, words: str) -> str:
+    return json.loads(sg(repo, "hook", stdin=json.dumps({"prompt": f"/skillgraph {words}"})).stdout)["reason"]
+
+
+def prompt(repo: Path, words: str, session: str = "p") -> str:
+    return sg(repo, "hook", stdin=json.dumps({"prompt": words, "session_id": session})).stdout
+
+
 def test_stub_is_followed_to_the_nested_page(repo: Path) -> None:
     out = sg(repo, "brief", "billing invoice export").stdout
     assert ".agents/skills/billing/invoice-export/SKILL.md" in out
@@ -72,18 +80,23 @@ def test_doctor_names_a_skill_that_will_not_load(repo: Path) -> None:
 
 def test_rule_is_told_once_and_a_block_every_time(repo: Path) -> None:
     sg(repo, "learn", "dropped a table", "back it up first", "--when", "drop table")
-    sg(repo, "learn", "pushed by force", "never force push", "--when", "push --force", "--block")
+    asked = sg(repo, "learn", "pushed by force", "never force push", "--when", "push --force", "--block").stdout
 
     def call(command: str) -> subprocess.CompletedProcess:
         event = {"session_id": "s", "tool_name": "Bash", "tool_input": {"command": command}}
         return sg(repo, "guard", stdin=json.dumps(event))
 
+    assert call("git push --force").returncode == 0, "a proposal must not refuse"
+    assert "waits for the user" in asked and "--force" in typed(repo, "approve")
+    assert "now refuses" in typed(repo, "approve never-force-push")
     assert "back it up first" in call("psql -c 'DROP TABLE x'").stdout
     assert call("psql -c 'DROP TABLE x'").stdout == ""
     for _ in range(2):
         refused = call("git push --force")
         assert refused.returncode == 2 and "never force push" in refused.stderr
     assert "PreToolUse" in (repo / ".claude" / "settings.json").read_text(encoding="utf-8")
+    typed(repo, "reject never-force-push")
+    assert call("git push --force").returncode == 0
 
 
 def test_architect_sees_nested_pages_not_stubs(repo: Path) -> None:
@@ -98,6 +111,7 @@ def test_architect_sees_nested_pages_not_stubs(repo: Path) -> None:
 
 def test_guard_leaves_other_tools_alone(repo: Path) -> None:
     sg(repo, "learn", "forced", "never force push", "--when", "push --force", "--block")
+    typed(repo, "approve never-force-push")
     event = {"session_id": "s", "tool_name": "Write", "tool_input": {"content": "git push --force"}}
     assert sg(repo, "guard", stdin=json.dumps(event)).returncode == 0
 
@@ -412,7 +426,7 @@ def test_what_is_learned_stays_with_its_part(meta: Path) -> None:
     assert "count twice" in ledger.read_text(encoding="utf-8")
     sg(meta, "new", "herd-count", "Count the herd", "how many zebras", "--repo", "backend")
     assert (meta / "backend" / ".claude" / "skills" / "herd-count" / "SKILL.md").is_file()
-    assert "herd-count" in sg(meta, "brief", "how many zebras").stdout
+    assert "herd-count" in sg(meta, "brief", "herd count: how many zebras").stdout
     shared = meta / ".claude" / "skills" / "skillgraph" / "mistakes.md"
     sg(meta, "learn", "shared thing went wrong", "do it right", "--repo", "main")
     assert "shared thing" in shared.read_text(encoding="utf-8")
@@ -479,7 +493,7 @@ def test_a_tip_is_shown_at_a_new_session_only(repo: Path) -> None:
 
 def test_both_editors_get_menu_commands_that_run(repo: Path) -> None:
     for editor in (".claude", ".opencode"):
-        for name in ("help", "scan", "dashboard", "dashboard-stop", "learn", "usage", "doctor", "architect", "tools"):
+        for name in ("help", "scan", "dashboard", "dashboard-stop", "learn", "usage", "doctor", "architect", "tools", "approve", "reject", "me"):
             text = (repo / editor / "commands" / "skillgraph" / f"{name}.md").read_text(encoding="utf-8")
             assert text.startswith('---\ndescription: "')
     assert "/skillgraph scan" in sg(repo, "help").stdout
@@ -488,7 +502,75 @@ def test_both_editors_get_menu_commands_that_run(repo: Path) -> None:
 
 def test_opencode_help_does_not_claim_to_be_free(repo: Path) -> None:
     said = sg(repo, "help", "opencode").stdout
-    assert "/skillgraph scan" in said and "no tokens" not in said
+    assert "/skillgraph scan" in said and "no tokens" not in said and "approve" not in said
+
+
+def test_a_weak_match_names_no_skill_but_keeps_the_mistake(repo: Path) -> None:
+    sg(repo, "learn", "uploaded the customer photo unscaled", "resize photos before upload")
+    said = prompt(repo, "upload the customer photo, then sync")
+    assert "\nskill " not in said and "-> resize photos before upload" in said
+
+
+def test_a_skill_that_worked_earns_its_name(repo: Path) -> None:
+    ask = "sync month end totals with accounts"
+    assert "skill ledger-sync" not in prompt(repo, ask)
+    for task in ("sync month end totals", "sync month end totals with accounts", "month end totals sync accounts") * 3:
+        sg(repo, "reward", task, "ledger-sync", "1")
+    assert "skill ledger-sync" in prompt(repo, ask, "later")
+
+
+def test_a_repeat_is_counted_and_becomes_a_proposal(repo: Path) -> None:
+    sg(repo, "learn", "exported invoices without the date filter", "always pass the date filter")
+    twin = sg(repo, "learn", "exported invoices again without a date filter", "pass the date filter").stdout
+    key = re.search(r"sg\.py again (\w+)", twin)[1]
+    assert "sg.py again" not in sg(repo, "learn", "painted the shed green", "ask for the colour").stdout
+    assert "happened 2 times" in sg(repo, "again", key, "--when", "export .*invoices").stdout
+    assert "always pass the date filter" in typed(repo, "approve")
+    assert "[mistake x2]" in prompt(repo, "export invoices with a date filter")
+    assert "wait for your yes or no" in sg(repo, "hint", stdin=json.dumps({"source": "startup"})).stdout
+    sg(repo, "amend", key, "exported invoices without the date filter", "pass --since")
+    assert "[mistake x2]" in prompt(repo, "export invoices with a date filter", "after")
+    assert "not a regex" in sg(repo, "again", key, "--when", "(").stderr
+
+
+def test_pushback_asks_whose_mistake_it_is(repo: Path) -> None:
+    assert "Whose mistake" in prompt(repo, "no, i said it is already deployed")
+    assert "Whose mistake" not in prompt(repo, "no, i said it is already deployed"), "once a session"
+    assert "Whose mistake" not in prompt(repo, "please deploy the website", "calm")
+    assert "Whose mistake" not in sg(repo, "brief", "no, i said it is already deployed").stdout
+
+
+@pytest.mark.parametrize(
+    ("said", "told"),
+    [
+        ("the backup is already deleted, run the cleanup", "Look before"),
+        ("you just test on the main repo", "narrowed the task"),
+        ("why does the export have two dates", ""),
+        ("please deploy the website tonight", ""),
+    ],
+)
+def test_a_moment_gets_its_line(repo: Path, said: str, told: str) -> None:
+    out = prompt(repo, said)
+    assert told in out if told else "user  " not in out
+
+
+def test_what_the_user_means_is_shown_to_claude_alone(repo: Path) -> None:
+    sg(repo, "user", "means", "relax it", "change it now, do not explain")
+    sg(repo, "user", "mixup", "folder ab10 equals folder ab01", "last letters differ", "compare letter by letter")
+    assert "change it now" in prompt(repo, "Relax it")
+    assert prompt(repo, "relax it") == ""
+    assert "change it now" not in prompt(repo, "relaxation", "other")
+    ask = "folder ab10 versus ab01 please"
+    assert "look first" in prompt(repo, ask)
+    for command in (["brief", ask], ["brief", "relax it please now"], ["state"]):
+        assert "last letters" not in (out := sg(repo, *command).stdout) and "change it now" not in out
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    ignored = subprocess.run(["git", "check-ignore", ".claude/skills/skillgraph/about-user.jsonl"], cwd=repo, check=False)
+    assert ignored.returncode == 0
+    sg(repo.parent / repo.name, "install", str(repo))
+    key = re.search(r"(\w{6})  mixed up", typed(repo, "me"))[1]
+    typed(repo, f"me forget {key}")
+    assert "mixed up" not in typed(repo, "me") and "relax it" in typed(repo, "me")
 
 
 def test_install_from_an_installed_copy_names_the_targets_python(repo: Path, tmp_path: Path) -> None:
@@ -588,4 +670,4 @@ def test_only_a_changed_skill_is_indexed_again(repo: Path) -> None:
     assert build() == [[], True]
     write(repo / ".agents" / "skills" / "ledger-sync" / "SKILL.md", page("ledger-sync", "Sync the walrus", "## Sync"))
     assert build() == [["ledger-sync"], True]
-    assert "skill ledger-sync" in sg(repo, "brief", "sync the walrus").stdout
+    assert "skill ledger-sync" in sg(repo, "brief", "sync the walrus ledger").stdout

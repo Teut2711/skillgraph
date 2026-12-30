@@ -25,6 +25,21 @@ def test_reads_an_installed_repo_and_saves_a_comment(tmp_path: Path) -> None:
     assert dashboard.create_dashboard(str(tmp_path))
 
 
+def test_what_is_kept_about_you_is_added_and_deleted(tmp_path: Path) -> None:
+    subprocess.run([sys.executable, str(ENGINE), "install", str(tmp_path)], check=True, capture_output=True)
+    dashboard.run_engine(tmp_path, "user", "means", "--", "ship it", "- commit and push")
+    dashboard.run_engine(tmp_path, "user", "mixup", "--", "port 80 is open", "it was closed", "curl it")
+    told = dashboard.read_all(tmp_path)
+    assert [r["kind"] for r in told["about"]] == ["means", "mixup"]
+    assert "about" not in dashboard.read_state(tmp_path)
+    ui = dashboard.Ui("", "", (0, 0), *[lambda *_: None] * 5)
+    page = str(dashboard.page_body(told, "About you", "", ui, None))
+    assert "- commit and push" in page and "Check: curl it" in page
+    for row in told["about"]:
+        dashboard.run_engine(tmp_path, "user", "forget", row["id"])
+    assert dashboard.read_about(tmp_path) == []
+
+
 def test_says_when_skillgraph_is_not_installed(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         dashboard.read_state(tmp_path)

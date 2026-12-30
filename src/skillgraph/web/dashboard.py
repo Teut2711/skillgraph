@@ -18,7 +18,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 ENGINE = Path(".claude/skills/skillgraph/scripts/sg.py")
 COMMENTS = Path(".claude/skills/review-comments/scripts/review_comments.py")
-PAGES = ("Overview", "Mistakes", "Skills", "Comments", "Rewards", "Problems", "Tokens", "History")
+PAGES = ("Overview", "Mistakes", "Skills", "Comments", "Rewards", "Problems", "Tokens", "History", "About you")
 ORIGINS = {
     "base": "came with skillgraph",
     "made": "made with skillgraph",
@@ -56,6 +56,18 @@ def run_engine(repo: str | Path, *args: str) -> str:
 
 def read_state(repo: str | Path) -> dict:
     return json.loads(run_engine(repo, "state"))
+
+
+def read_about(repo: str | Path) -> list[dict]:
+    """What is kept about the user. Never part of the state, which other tools may read."""
+    try:
+        return json.loads(run_engine(repo, "user", "list"))
+    except RuntimeError:  # an engine from before this page
+        return []
+
+
+def read_all(repo: str | Path) -> dict:
+    return read_state(repo) | {"about": read_about(repo)}
 
 
 def matching(rows: list[dict], wanted: str) -> list[dict]:
@@ -232,7 +244,12 @@ def mistakes(state: dict, wanted: str, ui):
         ("Change", "fit"),
     ]
     guards = [
-        [r.get("id", ""), html.code(r.get("when", "")), r.get("say", ""), "refuses" if r.get("block") else "reminds"]
+        [
+            r.get("id", ""),
+            html.code(r.get("when", "")),
+            r.get("say", ""),
+            "refuses" if r.get("block") else "reminds; waits for /skillgraph approve" if r.get("waits") else "reminds",
+        ]
         for r in state["rules"]
     ]
     add = Form(
@@ -256,6 +273,47 @@ def mistakes(state: dict, wanted: str, ui):
             [("Rule", "fit"), ("When the call matches", ""), ("Says", ""), ("Effect", "fit")],
             guards,
             "No rules yet. `sg.py learn ... --when <regex>` adds one.",
+        ),
+    )
+
+
+def about_you(state: dict, wanted: str, ui: Ui):
+    """The user's own page: every row can be removed, and both kinds can be added by hand."""
+    forms = {
+        "means": ("Add what you mean", [("When you say", ""), ("You mean", "")]),
+        "mixup": ("Add a mix-up", [("What you thought", ""), ("What was true", ""), ("How to check it", "")]),
+    }
+    if ui.chosen in forms:
+        title, fields = forms[ui.chosen]
+        add = Form(fields, title, ui.saver("user", ui.chosen), ui.choose(""))
+    else:
+        add = html.div(
+            *[
+                html.button({"key": kind, "class_name": "act", "on_click": ui.choose(kind)}, title)
+                for kind, (title, _) in forms.items()
+            ]
+        )
+    rows = [
+        [
+            row["date"],
+            "words" if row["kind"] == "means" else "mix-up",
+            row.get("said") or row.get("claim"),
+            row.get("meaning") or html.div(row["truth"], html.div({"class_name": "dim"}, f"Check: {row['check']}")),
+            html.button({"class_name": "link", "on_click": ui.run("user", "forget", row["id"])}, "Delete"),
+        ]
+        for row in matching(state["about"], wanted)
+    ]
+    return html.div(
+        html.p(
+            {"class_name": "dim"},
+            "Shown to Claude when you use these words or touch the same thing again. Kept on this machine only: "
+            "not in git, not sent to opencode.",
+        ),
+        add,
+        table(
+            [("Date", "fit"), ("Kind", "fit"), ("You said", ""), ("It means, or was", ""), ("", "fit")],
+            rows,
+            "Nothing is kept about you.",
         ),
     )
 
@@ -503,8 +561,8 @@ class Ui:
 def page_body(state: dict, page: str, wanted: str, ui: Ui, go):
     if page == "Overview":
         return overview(state, go)
-    if page in {"Mistakes", "Skills", "Comments", "Problems"}:
-        draw = {"Mistakes": mistakes, "Skills": skills, "Comments": all_comments, "Problems": problems}[page]
+    if page in {"Mistakes", "Skills", "Comments", "Problems", "About you"}:
+        draw = {"About you": about_you, "Mistakes": mistakes, "Skills": skills, "Comments": all_comments, "Problems": problems}[page]
         return draw(state, wanted, ui)
     if page == "Rewards":
         return rewards(state, wanted)
@@ -529,7 +587,7 @@ def Dashboard(repo: str):
     async def load(_event=None):
         set_busy(True)
         try:
-            set_state(await asyncio.to_thread(read_state, repo))
+            set_state(await asyncio.to_thread(read_all, repo))
             set_error("")
         except FAILURES as problem:
             set_error(str(problem))
@@ -617,6 +675,7 @@ def Dashboard(repo: str):
             "Rewards": len(state["rewards"]),
             "Problems": len(live(state)),
             "History": len(state["history"]),
+            "About you": len(state["about"]),
         }
     side = html.nav(
         {"aria-label": "Pages"},

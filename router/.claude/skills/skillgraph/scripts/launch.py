@@ -19,11 +19,16 @@ import sg
 
 # bare /skillgraph means help; /skillgraph:scan (the menu entry) is the same as /skillgraph scan
 ASKED = r"\s*/skillgraph(?:(?:\s+|:)(help|dashboard(?:[\s-]+stop)?|scan))?\s*$"
+# Decisions that are the user's: only the prompt hook takes them, there is no sg.py command an agent could run.
+TYPED = r"\s*/skillgraph(?:\s+|:)(?:(approve|reject)(?:\s+([\w.-]+))?|(me)(?:\s+forget\s+(\w+))?)\s*$"
 HELP = """Type these (no tokens used):
   /skillgraph help            this list
   /skillgraph scan            read the skills again, list what changed
   /skillgraph dashboard       mistakes, skills, tokens in your browser
   /skillgraph dashboard stop
+  /skillgraph approve         rules waiting to refuse a command; approve <name>
+  /skillgraph reject          reject <name>: the rule only reminds
+  /skillgraph me              what is kept about you; me forget <id>
 Done by the agent:
   /skillgraph learn           after a correction, so it is not repeated
   /skillgraph usage           token report: where the tokens went
@@ -39,12 +44,13 @@ TIPS = (
     "after a correction, /skillgraph learn remembers it",
     "/skillgraph usage says where your tokens went",
     "/skillgraph tools turns a repeated chore into a command",
+    "/skillgraph me shows what is kept about how you talk and what you mixed up",
 )
-WHOLE = ("help", "scan", "dashboard", "usage", "tools")  # always about every repo
+WHOLE = ("help", "scan", "dashboard", "usage", "tools", "approve", "reject", "me")  # always about every repo
 PLACED = ("doctor", "architect")                        # take a repo or a skill
 VERBS = (*WHOLE, *PLACED, "learn")
 MEANT = {"tokens": "usage", "skill-doctor": "doctor", "skill-architect": "architect", "architecture": "architect",
-         "slim": "architect", "size": "architect", "tool-smith": "tools", "tool": "tools", "remember": "learn"}
+         "slim": "architect", "size": "architect", "tool-smith": "tools", "tool": "tools", "remember": "learn", "block": "approve", "unblock": "reject", "persona": "me"}
 STEPS = ("report", "dupes", "concerns", "purge", "split")  # words of the architect's own
 SOURCE = "skillgraph-py[web] @ git+https://github.com/Teut2711/skillgraph"
 PORTS = range(8765, 8775)
@@ -151,8 +157,11 @@ def stop() -> str:
 
 
 def help_for(editor: str) -> str:
-    """opencode sends every command through the model, so it uses tokens there."""
-    return HELP.replace(" (no tokens used)", "") if editor == "opencode" else HELP
+    """opencode sends every command through the model: tokens are used, and what only the user may do is left out."""
+    if editor != "opencode":
+        return HELP
+    lines = HELP.replace(" (no tokens used)", "").splitlines()
+    return "\n".join(line for line in lines if not re.match(r"  /skillgraph (approve|reject|me)\b", line))
 
 
 def redirect(prompt: str) -> str:
@@ -186,6 +195,17 @@ def reply(word: str) -> str:
     except (OSError, RuntimeError, ValueError) as problem:
         said = f"/skillgraph {word} failed: {problem}"
     return answer(said)
+
+
+def decide(verb: str, what: str) -> str:
+    try:
+        if verb == "me":
+            import person
+            return answer(person.forget(what) if what else person.listing())
+        import approvals
+        return answer(approvals.judge(verb, what))
+    except (OSError, ValueError) as problem:
+        return answer(f"/skillgraph {verb} failed: {problem}")
 
 
 def answer(said: str) -> str:

@@ -41,7 +41,9 @@ def candidates(graph: dict, transcript: Path, memory: dict) -> list[tuple[str, s
         # Keyed by the latest one: a later correction is asked about again, the same one never twice.
         out.append((f"pushback:{session}:{sg.fingerprint(pushed[-1])[:6]}", "The user corrected you this session: " + " | ".join(f'"{p}"' for p in pushed[-3:])
                     + f'. For each real mistake run: sg.py learn "<what went wrong>" "<rule>" [--skill <name>]{where(repos.calls(transcript))} '
-                    "[--when <regex on the command> [--block]]."))
+                    "[--when <regex on the command> [--block]] (--block only asks the user). If you had misread their words: "
+                    'sg.py user means "<their words>" "<what they meant>". Only if a check just now showed that they were the '
+                    'one mistaken: sg.py user mixup "<claim>" "<what was true>" "<how to check>".'))
     # Counts are cumulative per session, so a later stop replaces this session's number, never adds to it.
     here: dict[str, int] = {}
     typed: dict[str, list[str]] = {}

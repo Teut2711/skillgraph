@@ -55,6 +55,8 @@ flowchart LR
 |---|---|
 | `brief "<the ask>"` | what to read for this task |
 | `learn "<what went wrong>" "<rule>"` | records a mistake; later briefs show it |
+| `again <id> --when "<regex>"` | it happened again: proposes a rule that refuses the call, once you type `/skillgraph approve` |
+| `user means "<words>" "<meaning>"`, `user mixup ...` | what you mean by your words, what you mixed up; this machine only, `/skillgraph me` shows it |
 | `reward "<task words>" <skill> 1` | that route worked (`-1`: detour); counts half as much after two months |
 | `review --all` | finds wrong turns in past sessions: rewards the skill actually used, learns command fixes, lists your pushback (also runs at session end) |
 | `tools` | studies local agent transcripts: scripts that want a CLI, failing and retyped commands, trend |
@@ -106,6 +108,7 @@ uvx --from "skillgraph-py[web] @ git+https://github.com/Teut2711/skillgraph" ski
 | Skills | every skill, newest first: where it came from, its text and files | select a range of lines and comment |
 | Comments | what you asked and what the agent answered | comment, resolve |
 | Problems | what the doctor found | mark to fix, later, not a problem; comment |
+| About you | what you mean by your words, what you mixed up; on this machine only | add, delete |
 | Rewards, Tokens, History | which skill worked for what, token use, what was added when | filter |
 
 Comments work like a code review: the skill `review-comments` gives the agent the file, line range and your words at the
@@ -124,11 +127,12 @@ rewrites it with what was learned. That file and the logs are gitignored.
 | `install.sh`: `uv` and a private Python environment | `REPO.md`, what it has understood of the project |
 
 **Context is injected at two moments.** On a prompt: the brief (skill, section, related skills, past mistakes). On a
-tool call: rules from `rules.json`, told once per session or, with `"block": true`, refused. `sg.py learn "<what went
+tool call: rules from `rules.json`, told once per session or, after you approve one, refused. `sg.py learn "<what went
 wrong>" "<what to do>" --when "<regex>"` turns a mistake into such a rule. opencode gets the first moment.
 
 **Skills form a graph.** Edges come from shared notes, scripts, words and explicit links; activation spreads from
-the matched skills, so the brief also names neighbours and says why. It suggests the skill's scripts and notes that fit,
+the matched skills, so the brief also names neighbours and says why. The brief names a skill only when it is
+certain, and gets more certain as skills prove right. It suggests the skill's scripts and notes that fit,
 and marks scripts that change things as "ask first". `doctor` cross-checks skills (contradictions, one script run two
 ways, rules no skill states, orphan scripts) and remembers your verdicts; `skill-architect purge` slims oversize skills.
 

@@ -1,7 +1,7 @@
 ---
 name: skillgraph
 description: "Route a task to the right skill, section and past mistake; learn from outcomes; turn repeated chores into tools. Use before a non-trivial task, after a correction, or when asked to build a project tool."
-argument-hint: "[help | scan | dashboard [stop] | learn | usage | doctor | architect | tools]"
+argument-hint: "[help | scan | dashboard [stop] | learn | usage | doctor | architect | tools | approve | reject | me]"
 ---
 
 # skillgraph
@@ -20,7 +20,7 @@ Generic. `install.sh` gives it its own environment (`.venv` beside this file, ma
 ## Hints
 
 Commands are typed with a space, the same in Claude Code and opencode: `/skillgraph help`, `scan`, `dashboard [stop]`,
-`learn`, `usage`, `doctor` (skill `skill-doctor`), `architect` (skill `skill-architect`), `tools`. The `/` menu also lists each with its description, and a new or
+`learn`, `usage`, `doctor` (skill `skill-doctor`), `architect` (skill `skill-architect`), `tools`, `approve`, `reject`, `me`. The `/` menu also lists each with its description, and a new or
 cleared session shows one tip.
 
 `learn`, `doctor` and `architect` take a repo as the second word: `/skillgraph doctor backend` (`main` = the main folder);
@@ -30,8 +30,10 @@ size. In Claude Code a wrong command or repo name is answered with the one to ty
 ## Loop
 
 1. **Before**: `$SG brief "<the user's words>"`. Open only the named sections. The hook does this on every prompt,
-   and says each thing once per session (again after a compaction).
+   and says each thing once per session (again after a compaction). It names a skill only when that is certain: no
+   skill named means use your own list. Past mistakes are shown either way.
 2. **After a correction**: `$SG learn "<what went wrong>" "<rule>" --skill <right skill>`. Later briefs show it.
+   If it answers that an earlier one looks the same, and it is: `$SG again <id>` (see "Repeats").
 3. **Route feedback**: `$SG reward "<task words>" <skill> 1` (worked) or `-1` (detour). Counts half as much after two months.
 4. **Tools**: `$SG tools` lists commands typed again and again and problems that recur. Pick one, then
    `$SG new <name> "<what>" "<asked as>"`, write the script, run it, and add a test prompt to `curated.json`.
@@ -85,5 +87,26 @@ skill lines, a mistake or a problem (skill `review-comments`). From the repo roo
 ## Rules at tool time
 
 `$SG learn "<what went wrong>" "<what to do>" --when "<regex>"` adds a row to `rules.json` and the PreToolUse hook.
-When a tool call's input matches, the rule is injected once per session; with `--block` the call is refused every
-time. Writing hooks and plugins of your own: skill `hook-plugin`.
+When a tool call's input matches, the rule is injected once per session; with `--block` it also asks
+the user to let it refuse the call. Writing hooks and plugins of your own: skill `hook-plugin`.
+
+## Repeats become checks
+
+A note that did not stop the second time will not stop the third. `$SG again <id> --when "<regex>"` counts the repeat and
+proposes a rule that refuses the call, with what it would have refused in past sessions. It only reminds until the user
+types `/skillgraph approve <name>` (`reject <name>` undoes it). Tell the user what it refuses; never approve it or
+edit `rules.json` yourself. No pattern shows it? Put a check in the script that does the work. Rules hold in Claude Code only.
+
+## What the user means, and what they mixed up
+
+Kept in `about-user.jsonl`: this machine only, never in git, never sent to opencode. The user reads and removes it with
+`/skillgraph me`, and adds to it on the dashboard's page About you.
+
+- They are annoyed: the hook asks whose mistake it is. Agreeing with a wrong claim does the wrong work; blaming them without
+  a check is worse. Check, then say plainly which it was. Two more moments get a line: they state how things are now,
+  they narrow the task.
+- You misread their words: `$SG user means "<their words>" "<what they meant>"`. Shown when they use those words again.
+- They were mistaken: `$SG user mixup "<claim>" "<what was true>" "<how to check>"`. Only when a check made now showed it.
+  When they were right, record nothing about them: the mistake is yours, `learn` it.
+- When a past mix-up is shown, look again first. If the evidence is against the claim, put the two values side by side in a
+  line or two; if it backs them, say so. An old mix-up is never the argument, and never say they did not do what they said they did.

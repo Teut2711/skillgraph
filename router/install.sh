@@ -42,11 +42,16 @@ for file in \
     .claude/commands/skillgraph/doctor.md \
     .claude/commands/skillgraph/architect.md \
     .claude/commands/skillgraph/tools.md \
+    .claude/commands/skillgraph/approve.md \
+    .claude/commands/skillgraph/reject.md \
+    .claude/commands/skillgraph/me.md \
     .claude/skills/skillgraph/.gitignore \
     .claude/skills/skillgraph/scripts/sg.py \
     .claude/skills/skillgraph/scripts/router.py \
     .claude/skills/skillgraph/scripts/graph.py \
     .claude/skills/skillgraph/scripts/checks.py \
+    .claude/skills/skillgraph/scripts/approvals.py \
+    .claude/skills/skillgraph/scripts/person.py \
     .claude/skills/skillgraph/scripts/launch.py \
     .claude/skills/skillgraph/scripts/repos.py \
     .claude/skills/skillgraph/scripts/scan.py \
@@ -71,6 +76,9 @@ for file in \
     .opencode/commands/skillgraph/doctor.md \
     .opencode/commands/skillgraph/architect.md \
     .opencode/commands/skillgraph/tools.md \
+    .opencode/commands/skillgraph/approve.md \
+    .opencode/commands/skillgraph/reject.md \
+    .opencode/commands/skillgraph/me.md \
     .opencode/commands/skillgraph.md \
     .opencode/plugins/skillgraph/index.ts; do
     mkdir -p "$stage/$(dirname "$file")"

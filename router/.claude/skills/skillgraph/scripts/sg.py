@@ -78,6 +78,7 @@ SEEN = DATA / "seen.json"
 DECISIONS = DATA / "decisions.json"
 HISTORY = DATA / "history.jsonl"
 BASE = {"skillgraph", "skill-doctor", "skill-architect", "tool-smith", "hook-plugin", "review-comments"}
+ROW_SHARE, EARNED = 0.4, 1.0  # scored on 300 real prompts: right names 22% -> 67%, silent when none fits 52% -> 95%
 SUGGESTED = 0.5  # reward for opening a skill the brief had named
 # A script whose path or first lines name a change is shown with a warning, not as something to just run.
 MUTATES = re.compile(r"(?<![a-z])(delete|truncate|drop|destroy|wipe|reset|restart|rollout|deploy|apply|push|kill|purge|migrate|backfill)(?![a-z])", re.I)
@@ -491,10 +492,13 @@ def route(graph: dict, query: str, top: int = 3, router: Router | None = None, n
             owners.setdefault(term, set()).add(task["skill"])
 
     # A real match shares two words with a curated row, one word only that skill's rows use, or its name.
-    def named(name: str) -> bool:
+    def titled(name: str) -> bool:
         # Example requests vouch for a skill; without any, only its whole name does.
         parts = set(words(name.rpartition(":")[2].replace("-", " ")))
         return bool(parts & asked) if graph["skills"][name]["tasks"] else parts <= asked
+
+    def earned(name: str) -> bool:
+        return router.outcome(name, set(words(query))) >= EARNED
 
     def meant(name: str) -> bool:
         rows = graph["skills"][name]["tasks"]
@@ -503,7 +507,7 @@ def route(graph: dict, query: str, top: int = 3, router: Router | None = None, n
         described = 0 if rows else len(asked & set(words(graph["skills"][name]["description"])))
         # A near-certain ranking needs less: two words of the description are enough.
         sure = scores[name] >= 0.9 and len(asked & set(words(graph["skills"][name]["description"]))) >= 2
-        return best >= 2 or described >= 2 or sure or bool(rare and len(asked) <= 8) or named(name)
+        return best >= 2 or described >= 2 or sure or bool(rare and len(asked) <= 8) or titled(name) or earned(name)
 
     if not any(meant(s) for s in ranked[:top]):
         return []
@@ -511,10 +515,39 @@ def route(graph: dict, query: str, top: int = 3, router: Router | None = None, n
             and (graph["skills"][s]["tasks"] or meant(s))]
 
 
+def certain(graph: dict, query: str, name: str, router: Router) -> bool:
+    """Worth naming unasked: the agent already has the list of skills, so a guess only costs tokens.
+
+    Its whole name was typed, most of a curated row was said, or it worked before for requests like this one: the last
+    is how the brief earns the right to say more over time.
+    """
+    query = f"{query} {compounds(graph, query)}"
+    asked, skill = told(graph, query), graph["skills"][name]
+    rows = [set(words(row)) for row in skill["tasks"]]
+    return (set(words(name.rpartition(":")[2].replace("-", " "))) <= asked
+            or any(len(asked & row) >= 2 and len(asked & row) >= ROW_SHARE * len(row) for row in rows)
+            or (not rows and len(asked & set(words(skill["description"]))) >= 3)
+            or router.outcome(name, set(words(query))) >= EARNED)
+
+
+def named(graph: dict, query: str, near: str = "", router: Router | None = None) -> list[str]:
+    """The skills the brief names: the ranked ones that are certain."""
+    router = router or Router(graph)
+    return [name for name in route(graph, query, router=router, near=near) if certain(graph, query, name, router)]
+
+
+def past(lesson: dict, repeats: dict) -> str:
+    """One line; of a mistake the rule matters most, so it is never what gets cut off."""
+    what, _, rule = lesson["text"].partition(" Rule: ")
+    count = len(repeats.get(fingerprint(lesson["text"])[:6], [])) + 1
+    said = f"{what[:80]} -> {rule[:200]}" if rule else what[:110]
+    return f"past  [{lesson['state']}{f' x{count}' if count > 1 else ''}] {said}  {lesson['where']}"
+
+
 def brief(graph: dict, query: str, near: str = "") -> str:
     out = []
     cache = summaries()
-    shown = route(graph, query, near=near)
+    shown = named(graph, query, near)
     for name in shown:
         skill = graph["skills"][name]
         hits = [s for score, s in idf_rank(query, skill["sections"], "heading")[:2] if score > 0.15]
@@ -538,12 +571,14 @@ def brief(graph: dict, query: str, near: str = "") -> str:
         out += ["also  " + ", ".join(f"{name} ({why})" for name, why in lit)] if lit else []
     out = out or ["skill: no match, search normally"]
     out += [f"doc   {d['file']}" for score, d in idf_rank(query, graph["docs"], "text")[:2] if score >= (0.4 if d["file"].endswith("/") else 0.55)]
-    out += [f"past  [{x['state']}] {x['text'][:110]}  {x['where']}"
+    import approvals
+    repeats = approvals.repeats()
+    out += [past(x, repeats)
             for score, x in sorted(idf_rank(" ".join(told(graph, query)), graph["lessons"], "text", need=3)[:9],
                                    key=lambda hit: -hit[0] - (0.15 if near and home_of(hit[1]["where"]) == near else 0))[:3]
             if score >= (0.25 if x["state"] == "mistake" else 0.35)]
     # With no skill matched, loose word overlap with old lessons is noise; recorded mistakes still show.
-    return "\n".join(out if routed else [out[0], *[line for line in out[1:] if line.startswith(("doc", "past  [mistake]"))]])
+    return "\n".join(out if routed else [out[0], *[line for line in out[1:] if line.startswith(("doc", "past  [mistake"))]])
 
 
 def ask(question: str, attached: Path | None = None) -> str:
@@ -616,6 +651,8 @@ def rewrite_mistake(key: str, new: str) -> None:
     temp.write_text("\n".join(rows) + "\n", encoding="utf-8", newline="\n")
     os.replace(temp, file)
     remember("reworded" if new else "forgotten", old)
+    import approvals
+    approvals.rename(key, fingerprint(rows[at][2:])[:6] if new else "")
     if new and review_comments:
         review_comments.rename(key, fingerprint(rows[at][2:])[:6])
 
@@ -826,23 +863,25 @@ def review(graph: dict, files: list[Path]) -> str:
     seen = {row.get("id") for row in logged}
     fixes = json.loads(read(FIXES)) if FIXES.is_file() else {}
     pushed, detours = [], []
+    router = Router(graph)
     for file in files:
         history = turns(file)
         for number, turn in enumerate(history):
             opened = [s for s in dict.fromkeys(turn["skills"]) if s in graph["skills"]]
             if opened and len(words(turn["said"])) >= 2:
-                named = route(graph, turn["said"])
+                ranked = route(graph, turn["said"], router=router)
+                offered = [s for s in ranked if certain(graph, turn["said"], s, router)]
                 # The opened skill was right; a first pick that was passed over was a detour.
                 # A skill the brief itself put forward proves less than one the agent found: it must not feed itself.
-                outcomes = [(s, SUGGESTED if s in named else 1) for s in opened]
-                outcomes += [(named[0], -1)] if named and named[0] not in opened else []
+                outcomes = [(s, SUGGESTED if s in offered else 1) for s in opened]
+                outcomes += [(ranked[0], -1)] if ranked and ranked[0] not in opened else []
                 for skill, score in outcomes:
                     key = f"{file.stem}:{number}:{skill}"
                     if key not in seen:
                         seen.add(key)
                         record(turn["said"][:200], skill, score, key)
-                if named and named[0] not in opened:
-                    detours.append(f"- router said {named[0]}, agent used {', '.join(opened)}: {turn['said'][:80]}")
+                if ranked and ranked[0] not in opened:
+                    detours.append(f"- router said {ranked[0]}, agent used {', '.join(opened)}: {turn['said'][:80]}")
         for number, said in corrections(history):
             before = history[number - 1]["said"] if number else history[number]["said"]
             pushed.append(f"- \"{said[:120]}\" (after: \"{before[:60]}\")")
@@ -997,9 +1036,11 @@ def evaluate(graph: dict) -> str:
                f"hit@3 {sum(w in r for r, w in ranked)}/{len(ranked)}")
     none = [p for p, want in tests if not want]
     routed = [(route(graph, p, router=router), w) for p, w in tests if w]
-    out.append(f"{'brief':11} hit@1 {sum(r[:1] == [w] for r, w in routed)}/{len(routed)}  "
+    out.append(f"{'route':11} hit@1 {sum(r[:1] == [w] for r, w in routed)}/{len(routed)}  "
                f"hit@3 {sum(w in r for r, w in routed)}/{len(routed)}")
-    out.append(f"'no match' prompts kept silent: {sum(not route(graph, p, router=router) for p in none)}/{len(none)}")
+    out.append(f"{'brief names':11} the right one {sum(w in named(graph, p, router=router) for p, w in tests if w)}/{len(ranked)}  (only when certain)")
+    out.append(f"'no match' prompts kept silent: route {sum(not route(graph, p, router=router) for p in none)}/{len(none)}, "
+               f"brief {sum(not named(graph, p, router=router) for p in none)}/{len(none)}")
     out += [f"miss: '{p}' want {w} got {got}" for (got, w), p in zip(routed, [p for p, w in tests if w], strict=True) if w not in got]
     return "\n".join(out)
 
@@ -1060,14 +1101,25 @@ def forget_told(session: str) -> None:
         SEEN.write_text(json.dumps(seen), encoding="utf-8")
 
 
-def add_rule(when: str, say: str, block: bool, tools: list[str]) -> str:
-    re.compile(when)
+def save_rules(kept: list[dict]) -> None:
+    RULES.write_text(json.dumps({"rules": kept}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+
+
+def add_rule(when: str, say: str, tools: list[str], waits: str = "") -> str:
+    """A rule that reminds. With `waits` (what refusing would have cost) it also asks the user to let it refuse."""
     kept = rules()
     name = "-".join(re.findall(r"[a-z0-9]+", say.lower())[:5]) or "rule"
+    # The same check proposed again replaces itself; an approved one is left as it is.
+    if waits and (same := next((r for r in kept if r.get("when") == when), None)):
+        if not same.get("block"):
+            same["waits"] = waits
+            save_rules(kept)
+        return same["id"]
     name += f"-{len(kept) + 1}" if any(r.get("id") == name for r in kept) else ""
     # Shell tools by default: a Write that only mentions the phrase must not be refused.
-    kept.append({"id": name, "when": when, "say": say, "tools": tools} | ({"block": True} if block else {}))
-    RULES.write_text(json.dumps({"rules": kept}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    kept.append({"id": name, "when": when, "say": say, "tools": tools} | ({"waits": waits} if waits else {}))
+    save_rules(kept)
+    remember("rule", f"{name}: {say}")
     return name
 
 
@@ -1095,12 +1147,13 @@ def add_hooks(target: Path, events: list[tuple[str, str]], skill: str = "skillgr
         settings_file.write_text(json.dumps(loaded, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
-COMMANDS = ("help", "scan", "dashboard", "dashboard-stop", "learn", "usage", "doctor", "architect", "tools")
+COMMANDS = ("help", "scan", "dashboard", "dashboard-stop", "learn", "usage", "doctor", "architect", "tools",
+            "approve", "reject", "me")
 ENGINE = ["skills/skillgraph/SKILL.md",
           *(f"commands/skillgraph/{name}.md" for name in COMMANDS),
           "skills/skillgraph/.gitignore", "skills/skillgraph/scripts/sg.py",
           "skills/skillgraph/scripts/router.py", "skills/skillgraph/scripts/graph.py",
-          "skills/skillgraph/scripts/checks.py",
+          "skills/skillgraph/scripts/checks.py", "skills/skillgraph/scripts/approvals.py", "skills/skillgraph/scripts/person.py",
           "skills/skillgraph/scripts/launch.py", "skills/skillgraph/scripts/repos.py", "skills/skillgraph/scripts/scan.py", "skills/skillgraph/scripts/state.py", "skills/skillgraph/scripts/stop.py", "skills/skillgraph/scripts/usage.py",
           "skills/skill-architect/SKILL.md",
           "skills/skill-architect/scripts/architect_skills.py", "skills/skill-doctor/SKILL.md",
@@ -1175,7 +1228,14 @@ def main() -> None:
     learn.add_argument("--skill", help="the skill that should have been used: also rewards that route")
     learn.add_argument("--when", help="regex on a tool call's input: also makes this a rule the guard checks")
     learn.add_argument("--tools", nargs="+", default=["Bash", "PowerShell"], help="with --when: which tools it checks")
-    learn.add_argument("--block", action="store_true", help="with --when: refuse the call instead of reminding")
+    learn.add_argument("--block", action="store_true", help="with --when: ask the user to let it refuse the call")
+    twice = sub.add_parser("again", help="a recorded mistake happened again")
+    twice.add_argument("mistake", help="its id")
+    twice.add_argument("--when", help="regex on a tool call's input that shows it: proposes a rule that refuses the call")
+    twice.add_argument("--tools", nargs="+", default=["Bash", "PowerShell"], help="with --when: which tools it checks")
+    about = sub.add_parser("user", help="what the user means by their words, or mixed up; kept on this machine only")
+    about.add_argument("kind", choices=["means", "mixup", "forget", "list"])
+    about.add_argument("text", nargs="*", help='forget <id> | means "<their words>" "<meaning>" | mixup "<claim>" "<what was true>" "<how to check>"')
     amend = sub.add_parser("amend")
     amend.add_argument("mistake", help="its id")
     amend.add_argument("what")
@@ -1211,8 +1271,25 @@ def main() -> None:
     if args.command == "repos":
         print(project())
         return
+    if args.command == "user":
+        import person
+        print(person.run(args.kind, args.text))
+        return
+    if getattr(args, "when", None):
+        try:
+            re.compile(args.when)
+        except re.error as wrong:
+            raise SystemExit(f"--when is not a regex: {wrong}") from None
+    if args.command == "again":
+        import approvals
+        print(approvals.again(args.mistake, args.when, args.tools))
+        if args.when:
+            add_hooks(ROOT, [("PreToolUse", "guard")])
+        return
     here = repos.near("", os.getcwd(), "", ROOT, INNER)
     if args.command == "learn":
+        import approvals
+        alike = approvals.earlier(f"{args.what} {args.rule}")
         repo = here or (home_of(rel(skill_dirs()[args.skill] / "SKILL.md")) if args.skill else "")
         repo = {None: repo, "main": ""}.get(args.repo, args.repo)
         data_file(repo, "mistakes.md").parent.mkdir(parents=True, exist_ok=True)
@@ -1221,10 +1298,11 @@ def main() -> None:
         if args.skill:
             record(args.what, args.skill, 1)
         if args.when:
-            name = add_rule(args.when, args.rule, args.block, args.tools)
-            remember("rule", f"{name}: {args.rule}")
-            print(f"rule {name} added to {rel(RULES)}")
+            print(approvals.propose(args.when, args.rule, args.tools) if args.block
+                  else f"rule {add_rule(args.when, args.rule, args.tools)} added to {rel(RULES)}")
             add_hooks(ROOT, [("PreToolUse", "guard")])
+        if alike:
+            print(alike)
         return
     if args.command == "amend":
         rewrite_mistake(args.mistake, f"{one_line(args.what)} Rule: {one_line(args.rule)}")
@@ -1286,7 +1364,9 @@ def main() -> None:
             forget_told(str(event.get("session_id", "")))
         if event.get("source") in ("startup", "clear"):
             import launch
-            print(json.dumps({"systemMessage": f"skillgraph tip: {random.choice(launch.TIPS)}"}, ensure_ascii=False))
+            asks = sum(bool(rule.get("waits")) for rule in rules())
+            tip = f"{asks} rule(s) wait for your yes or no: /skillgraph approve" if asks else random.choice(launch.TIPS)
+            print(json.dumps({"systemMessage": f"skillgraph tip: {tip}"}, ensure_ascii=False))
         return
     if args.command == "hook":
         # Claude Code UserPromptSubmit: stdout joins the context. Silent unless the graph has something.
@@ -1298,15 +1378,22 @@ def main() -> None:
             if asked := re.match(launch.ASKED, prompt):
                 print(launch.reply(asked[1] or "help"))
                 return
+            if typed := re.match(launch.TYPED, prompt):
+                print(launch.decide(typed[1] or typed[3], typed[2] or typed[4] or ""))
+                return
             if instead := launch.redirect(prompt):
                 print(launch.answer(instead))
                 return
+        import person
+        about = person.relevant(prompt[:600])  # before the length check: the shortest prompts are the easiest to misread
         if len(words(prompt)) < 3:
+            if lines := fresh(about, str(event.get("session_id", ""))):
+                print("skillgraph:\n" + "\n".join(lines))
             return
         near = repos.near(prompt, event.get("cwd", ""), event.get("transcript_path", ""), ROOT, INNER)
         found = brief(load(), prompt[:600], near)
         lines = [line for line in found.splitlines() if not line.startswith("skill: no match")]
-        lines = fresh(lines + memories(prompt[:600]), str(event.get("session_id", "")))
+        lines = fresh(about + lines + memories(prompt[:600]), str(event.get("session_id", "")))
         if lines:
             print("skillgraph (open only what is named here, then act):\n" + "\n".join(lines))
         return
