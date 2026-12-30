@@ -39,6 +39,7 @@ for file in \
     .claude/skills/skillgraph/scripts/graph.py \
     .claude/skills/skillgraph/scripts/checks.py \
     .claude/skills/skillgraph/scripts/launch.py \
+    .claude/skills/skillgraph/scripts/repos.py \
     .claude/skills/skillgraph/scripts/state.py \
     .claude/skills/skillgraph/scripts/stop.py \
     .claude/skills/skillgraph/scripts/usage.py \

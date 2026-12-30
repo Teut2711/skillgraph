@@ -147,6 +147,17 @@ def live(state: dict) -> list[dict]:
     return [f for f in state["findings"] if f["verdict"] != "rejected"]
 
 
+def only(state: dict, part: str) -> dict:
+    """The state as one repo of a repo of repos sees it. Comments and rewards belong to the whole project."""
+    if not part:
+        return state
+    return state | {
+        # A history row that names no repo was written by the main folder.
+        key: [r for r in state[key] if r.get("repo", state["repo"]) == part]
+        for key in ("mistakes", "skills", "findings", "history")
+    }
+
+
 def overview(state: dict, go):
     grown = [s for s in state["skills"] if s["origin"] in {"base", "made"}]
     corrections = sum(m["kind"] == "mistake" for m in state["mistakes"])
@@ -225,7 +236,10 @@ def mistakes(state: dict, wanted: str, ui):
         for r in state["rules"]
     ]
     add = Form(
-        [("What went wrong", ""), ("Rule for next time", "")], "Record mistake", ui.saver("learn"), ui.choose("")
+        [("What went wrong", ""), ("Rule for next time", "")],
+        "Record mistake",
+        ui.saver("learn", *(["--repo", ui.part] if ui.part else [])),
+        ui.choose(""),
     )
     return html.div(
         html.p(
@@ -480,6 +494,7 @@ class Ui:
     select: Callable
     run: Callable
     saver: Callable
+    part: str = ""  # what `--repo` takes: a submodule, or "main"
 
     def commenter(self, on: str, file: str = "", lines: str = "1", about: str = ""):
         return self.saver("add", f"--file={file}", f"--lines={lines}", f"--about={about}", "--", on)
@@ -509,6 +524,7 @@ def Dashboard(repo: str):
     file, set_file = hooks.use_state("")
     span, set_span = hooks.use_state((0, 0))
     busy, set_busy = hooks.use_state(True)
+    part, set_part = hooks.use_state("")
 
     async def load(_event=None):
         set_busy(True)
@@ -588,7 +604,10 @@ def Dashboard(repo: str):
 
         return save
 
-    ui = Ui(chosen, file, span, choose, open_file, select, run, saver)
+    several = state["repos"] if state and len(state.get("repos", [])) > 1 else []
+    ui = Ui(chosen, file, span, choose, open_file, select, run, saver, "main" if part and part == several[0] else part)
+    if state:
+        state = only(state, part)
     counts = {}
     if state:
         counts = {
@@ -614,6 +633,23 @@ def Dashboard(repo: str):
         html.button({"key": "refresh", "on_click": load, "disabled": busy}, "Reading…" if busy else "Read again"),
     )
     body = [html.h1(page)]
+    if several:
+
+        def pick(event) -> None:
+            set_part(event["target"]["value"])
+            set_chosen("")
+            set_span((0, 0))
+
+        options = [html.option({"key": name, "value": name}, name) for name in several]
+        body.append(
+            html.label(
+                {"class_name": "repo"},
+                "Repo ",
+                html.select(
+                    {"on_change": pick, "default_value": ""}, html.option({"key": "all", "value": ""}, "All"), *options
+                ),
+            )
+        )
     if error:
         body.append(html.p({"class_name": "bad", "role": "alert"}, error))
     if state and page not in {"Overview", "Tokens"}:

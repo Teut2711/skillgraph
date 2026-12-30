@@ -32,6 +32,15 @@ injects a two-line gist; `$SG ask "<question>"` for general information.
 
 A recorded mistake that a script can check should become that check, not stay a note.
 
+## A repo of repos
+
+Run from the main folder, `$SG repos` says what kind of project it is and lists its parts. Submodules, and folders with a
+`.claude/skills` of their own, are used by themselves; a clone inside a git repo is only listed until `repos_add` in
+`config.yaml` names it (`repos_skip` leaves a part out). Each part keeps its own skills, `mistakes.md` and `curated.json`
+under its `.claude/skills`; the main folder keeps what is shared. The brief leads with the part being worked in.
+`learn` and `new` write to the part you are in, or the one given with `--repo <path>` (`--repo main` for the main folder).
+A part's files are committed in that part's repo.
+
 ## Learning at each stop
 
 The Stop hook asks for one thing at a time, once: record a mistake the user corrected, write a skill for a command

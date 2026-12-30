@@ -338,3 +338,99 @@ def test_doctor_reads_all_pages_of_a_skill(repo: Path) -> None:
     found = sg(repo, "doctor").stdout
     assert "scripts/forgotten.py" in found
     assert "place_clip" not in found and "tools/extra.md" not in found
+
+
+def git(folder: Path, *args: str) -> None:
+    quiet = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "protocol.file.allow=always"]
+    subprocess.run(["git", *quiet, *args], cwd=folder, check=True, capture_output=True)
+
+
+@pytest.fixture
+def meta(repo: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The same repo with a real submodule, a package with skills, and somebody else's clone."""
+    source = tmp_path_factory.mktemp("source")
+    skills = source / ".claude" / "skills"
+    write(skills / "zebra-cache" / "SKILL.md", page("zebra-cache", "Flush the zebra", "## Flush\n"))
+    write(skills / "ledger-sync" / "SKILL.md", page("ledger-sync", "Sync quokka", "## Quokka\n"))
+    git(source, "init", "-q")
+    git(source, "add", ".")
+    git(source, "commit", "-qm", "first")
+    git(repo, "init", "-q")
+    git(repo, "submodule", "add", "-q", source.as_posix(), "backend")
+    package = repo / "packages" / "ui" / ".claude" / "skills"
+    write(package / "walrus" / "SKILL.md", page("walrus", "Paint walrus", "## Paint\n"))
+    clone = repo / "tools" / "borrowed"
+    write(clone / ".claude" / "skills" / "intruder" / "SKILL.md", page("intruder", "Narwhal things", "## Narwhal\n"))
+    git(clone, "init", "-q")
+    return repo
+
+
+def test_a_plain_repo_has_no_parts(repo: Path) -> None:
+    out = sg(repo, "repos").stdout
+    assert "is a single repo" in out and len(out.splitlines()) == 2
+
+
+def test_inspects_a_repo_of_repos(meta: Path) -> None:
+    out = sg(meta, "repos").stdout
+    assert "is a repo of repos" in out
+    assert "backend  (submodule)  2 skills" in out and "packages/ui  (package)  1 skills" in out
+    assert "tools/borrowed  (separate clone)  not used" in out
+    assert "backend/.claude/skills/zebra-cache/SKILL.md" in sg(meta, "brief", "flush zebra cache").stdout
+    assert "intruder" not in sg(meta, "brief", "narwhal things intruder").stdout
+    # The same name in two repos stays two skills.
+    skills = {s["name"]: s["repo"] for s in state(meta)["skills"]}
+    assert skills["backend:ledger-sync"] == "backend" and skills["ledger-sync"] == meta.name
+
+
+def test_a_plain_folder_of_clones_uses_them(repo: Path) -> None:
+    write(
+        repo / "api" / ".claude" / "skills" / "zebra-cache" / "SKILL.md", page("zebra-cache", "Flush it", "## Flush\n")
+    )
+    git(repo / "api", "init", "-q")
+    assert "api  (separate clone)  1 skills" in sg(repo, "repos").stdout
+
+
+def test_the_part_being_worked_in_leads(meta: Path, tmp_path: Path) -> None:
+    def first(**event: str) -> str:
+        said = json.dumps({"prompt": "please run the ledger sync now"} | event)
+        return sg(meta, "hook", stdin=said).stdout.splitlines()[1]
+
+    assert ".agents/skills/ledger-sync" in first()
+    assert "backend/.claude/skills/ledger-sync" in first(cwd=str(meta / "backend"))
+    call = {"type": "tool_use", "name": "Edit", "input": {"file_path": str(meta / "backend" / "src" / "a.py")}}
+    write(tmp_path / "s.jsonl", json.dumps({"message": {"content": [call]}}) + "\n")
+    assert "backend/.claude/skills/ledger-sync" in first(transcript_path=str(tmp_path / "s.jsonl"))
+
+
+def test_what_is_learned_stays_with_its_part(meta: Path) -> None:
+    ledger = meta / "backend" / ".claude" / "skills" / "skillgraph" / "mistakes.md"
+    sg(meta, "learn", "flushed the wrong zebra herd", "count the herd first", "--skill", "zebra-cache")
+    assert "wrong zebra herd" in ledger.read_text(encoding="utf-8")
+    told = next(m for m in state(meta)["mistakes"] if "zebra herd" in m["what"])
+    assert told["repo"] == "backend"
+    assert sg(meta, "amend", told["id"], "flushed another herd", "count twice").returncode == 0
+    assert "count twice" in ledger.read_text(encoding="utf-8")
+    sg(meta, "new", "herd-count", "Count the herd", "how many zebras", "--repo", "backend")
+    assert (meta / "backend" / ".claude" / "skills" / "herd-count" / "SKILL.md").is_file()
+    assert "herd-count" in sg(meta, "brief", "how many zebras").stdout
+    shared = meta / ".claude" / "skills" / "skillgraph" / "mistakes.md"
+    sg(meta, "learn", "shared thing went wrong", "do it right", "--repo", "main")
+    assert "shared thing" in shared.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("command", "about"),
+    [
+        ("cat /d/shop/backend/src/a.rs", ["backend"]),
+        ("cd backend && cargo check", ["backend"]),
+        ("git -C D:/shop/backend status", ["backend"]),
+        ("ls ./backend/src", ["backend"]),
+        ("cat /d/other/backend/src/a.rs", []),
+        ("ls my-backend/src backend-old/src", []),
+    ],
+)
+def test_which_part_a_command_is_about(command: str, about: list[str]) -> None:
+    sys.path.insert(0, str(ENGINE.parent))
+    import repos
+
+    assert repos.named(command, ["backend"], Path("D:/shop")) == about

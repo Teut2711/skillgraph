@@ -45,3 +45,5 @@ button.act:hover { background:var(--mark); } button.act.main { background:var(--
 @media (max-width:760px) { .app { grid-template-columns:minmax(0,1fr); } main { padding:18px 16px 40px; }
         nav { border-right:0; border-bottom:1px solid var(--line); display:flex; flex-wrap:wrap; gap:4px; }
         nav strong, nav small { width:100%; padding-bottom:0; } nav button { width:auto; gap:6px; } }
+.repo { display:block; margin:4px 0 12px; }
+.repo select { padding:7px 10px; border:1px solid var(--line); border-radius:6px; font:inherit; color:inherit; background:var(--bg); }

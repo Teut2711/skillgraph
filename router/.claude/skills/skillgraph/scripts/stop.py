@@ -12,6 +12,7 @@ import sys
 import time
 from pathlib import Path
 
+import repos
 import sg
 
 BIG = 15_000
@@ -24,6 +25,12 @@ def state(path: Path) -> dict:
     return {"counts": {}, "asked": []} | (json.loads(sg.read(path)) if path.is_file() else {})
 
 
+def where(texts: list[str]) -> str:
+    """The option that files a lesson or skill with the submodule it came from."""
+    repo = repos.busiest(texts, list(sg.INNER), sg.ROOT)
+    return f" --repo {repo}" if repo else ""
+
+
 def candidates(graph: dict, transcript: Path, memory: dict) -> list[tuple[str, str]]:
     """(key, what to ask the agent), most valuable first."""
     session, history = transcript.stem, sg.turns(transcript)
@@ -33,15 +40,17 @@ def candidates(graph: dict, transcript: Path, memory: dict) -> list[tuple[str, s
     if pushed:
         # Keyed by the latest one: a later correction is asked about again, the same one never twice.
         out.append((f"pushback:{session}:{sg.fingerprint(pushed[-1])[:6]}", "The user corrected you this session: " + " | ".join(f'"{p}"' for p in pushed[-3:])
-                    + '. For each real mistake run: sg.py learn "<what went wrong>" "<rule>" [--skill <name>] '
+                    + f'. For each real mistake run: sg.py learn "<what went wrong>" "<rule>" [--skill <name>]{where(repos.calls(transcript))} '
                     "[--when <regex on the command> [--block]]."))
     # Counts are cumulative per session, so a later stop replaces this session's number, never adds to it.
     here: dict[str, int] = {}
+    typed: dict[str, list[str]] = {}
     for turn in history:
         for call in turn["calls"]:
             shape = sg.command_shape(call["command"])
             if len(shape) > 8 and not sg.TRIVIAL.match(shape):
                 here[shape] = here.get(shape, 0) + 1
+                typed.setdefault(shape, []).append(call["command"])
     for shape, count in here.items():
         memory["counts"].setdefault(shape, {})[session] = count
     known = "\n".join(skill["body"] for skill in graph["skills"].values())
@@ -50,7 +59,7 @@ def candidates(graph: dict, transcript: Path, memory: dict) -> list[tuple[str, s
     for total, shape in ripe:
         out.append((f"skill:{shape}", f"`{shape}` has been run {total} times over {len(memory['counts'][shape])} sessions and "
                     "no skill explains it. Add it to the skill that owns that work, or create one with: sg.py new <name> "
-                    '"<what>" "<asked as>". Keep it short: the command, when to use it, the trap.'))
+                    f'"<what>" "<asked as>"{where(typed.get(shape, []))}. Keep it short: the command, when to use it, the trap.'))
     opened = {s for turn in history for s in turn["skills"]}
     for name in sorted(opened & set(graph["skills"])):
         size = len(graph["skills"][name]["body"])

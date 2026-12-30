@@ -18,6 +18,7 @@
     sg.py stop                                   at each stop: ask for one missing lesson or skill (Stop hook)
     sg.py guard                                  rules.json, for Claude Code's PreToolUse hook
     sg.py install <repo>                         put the engine and its hook into another repo
+    sg.py repos                                  what kind of project this folder is, and the parts found in it
     sg.py state                                  everything recorded so far, as JSON, for `skillgraph dashboard`
     sg.py build                                  rebuild graph.json (brief does it when stale)
 
@@ -40,6 +41,7 @@ from datetime import date
 from pathlib import Path
 
 import checks
+import repos
 from graph import activate, edges
 
 from router import Router, words
@@ -64,18 +66,18 @@ REVIEW = DATA / "REVIEW.md"
 DOCTOR = DATA / "REPO.md"
 SUMMARIES = DATA / "summaries.json"
 BATCH = DATA / "summarize.tmp"
-MISTAKES = DATA / "mistakes.md"
 IDEAS = DATA / "TOOL_IDEAS.md"
 RULES = DATA / "rules.json"
 SEEN = DATA / "seen.json"
 DECISIONS = DATA / "decisions.json"
 HISTORY = DATA / "history.jsonl"
+BASE = {"skillgraph", "skill-doctor", "skill-architect", "tool-smith", "hook-plugin", "review-comments"}
 SUGGESTED = 0.5  # reward for opening a skill the brief had named
 # A script whose path or first lines name a change is shown with a warning, not as something to just run.
 MUTATES = re.compile(r"(?<![a-z])(delete|truncate|drop|destroy|wipe|reset|restart|rollout|deploy|apply|push|kill|purge|migrate|backfill)(?![a-z])", re.I)
 DEFAULTS = {"skill_roots": [".claude/skills", ".agents/skills", "~/.claude/skills"],
             "doc_dirs": [".claude/agents", ".claude/commands", ".claude/codemaps", ".claude/flows", ".claude/incidents", "docs"],
-            "problem_tables": [], "lesson_files": [], "opencode": {"enabled": False, "model": "", "summarize": []}}
+            "problem_tables": [], "lesson_files": [], "repos_add": [], "repos_skip": [], "opencode": {"enabled": False, "model": "", "summarize": []}}
 
 
 def settings() -> dict:
@@ -98,7 +100,11 @@ def located(name: str) -> Path:
 
 
 SKILL_ROOTS = [located(p) for p in SETTINGS["skill_roots"]]
+PARTS = repos.inspect(ROOT, SETTINGS["repos_add"], SETTINGS["repos_skip"])
+INNER = {part["path"]: part["folder"] for part in PARTS if not part["why"]}
+OWN_GIT = {name: folder for name, folder in INNER.items() if (folder / ".git").exists()}
 DOC_DIRS = [located(p) for p in SETTINGS["doc_dirs"]]
+DOC_DIRS += [folder / p for folder in INNER.values() for p in SETTINGS["doc_dirs"] if p.startswith(".")]
 TRANSCRIPTS = Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(ROOT))
 SKIPPED_DIRS = {".venv", "node_modules", "__pycache__", "reference", "templates", "examples", "memories"}
 HEADING = re.compile(r"^(#{2,3})\s+(.*?)\s*$")
@@ -147,10 +153,35 @@ def pointer_target(page: Path) -> str:
     return (found.group(1) or found.group(2)) if found else ""
 
 
+def home_of(file: str) -> str:
+    """The submodule a shown path belongs to; "" is the main folder (or the user's home)."""
+    return repos.holding(file, list(INNER))
+
+
+def project() -> str:
+    """For `sg.py repos`: the layout, and what each part has of its own."""
+    count = Counter(home_of(rel(folder / "SKILL.md")) for folder in skill_dirs().values() if folder.is_relative_to(ROOT))
+    out = [f"{ROOT.name} is {repos.layout(PARTS)}"]
+    for name, kind, why in [("", "main folder", ""), *((p["path"], p["kind"], p["why"]) for p in PARTS)]:
+        ledger = None if why else data_file(name, "mistakes.md")
+        told = sum(line.startswith("- ") for line in read(ledger).splitlines()) if ledger and ledger.is_file() else 0
+        out.append(f"  {name or '.'}  ({kind})  " + (f"not used, {why}" if why else f"{count[name]} skills, {told} mistakes"))
+    return "\n".join(out)
+
+
+def data_file(repo: str, name: str) -> Path:
+    """mistakes.md and curated.json live with the repo they are about."""
+    return (INNER[repo] / ".claude" / "skills" / "skillgraph" / name) if repo else DATA / name
+
+
+def kept(name: str) -> list[Path]:
+    return [file for repo in ("", *INNER) if (file := data_file(repo, name)).is_file()]
+
+
 def followed(page: Path, name: str) -> Path:
     """The real page behind a stub. It must call itself by the same name, so a mere cross-reference stays put."""
     target = pointer_target(page)
-    for candidate in (ROOT / target, page.parent / target) if target else ():
+    for candidate in (ROOT / target, page.parent / target, *(top / target for top in INNER.values())) if target else ():
         if candidate.is_file() and declared_name(read(candidate)) == name:
             return candidate.resolve()
     return page.resolve()
@@ -160,7 +191,8 @@ def skill_dirs() -> dict[str, Path]:
     """Every skill by name, nested folders included, each at the page that holds its text."""
     found: dict[str, Path] = {}
     claimed: set[Path] = set()
-    for base in SKILL_ROOTS:
+    inner_roots = [(repo, top / p) for repo, top in INNER.items() for p in SETTINGS["skill_roots"] if not p.startswith("~")]
+    for repo, base in [*(("", base) for base in SKILL_ROOTS), *inner_roots]:
         # Flat skills first: they are what a runtime discovers, and their stubs claim the nested pages.
         # Nested folders only inside the repo: under the home folder a runtime reads one level, and so do we.
         pages = base.rglob("SKILL.md") if base.resolve().is_relative_to(ROOT) else base.glob("*/SKILL.md")
@@ -169,8 +201,12 @@ def skill_dirs() -> dict[str, Path]:
             if not inside or SKIPPED_DIRS.intersection(inside) or page.resolve() in claimed:
                 continue
             name = inside[0] if len(inside) == 1 else declared_name(read(page)) or "-".join(inside)
+            if repo and name in BASE:
+                continue  # its own copy of these; the main folder's is the one that runs
+            # Same name in two repos: the later one is told apart the way Claude Code does it.
+            name = f"{repo}:{name}" if repo and name in found and found[name] != page.parent.resolve() else name
             if name not in found:
-                real = followed(page, name)
+                real = followed(page, name.rpartition(":")[2])
                 claimed |= {page.resolve(), real}
                 found[name] = real.parent
     return found
@@ -198,7 +234,7 @@ def lessons() -> list[dict]:
             if len(row) == 6 and row[0].isdigit():
                 out.append({"text": row[1], "cause": row[3], "fix": row[4], "state": row[5],
                             "where": f"{rel(table)}:{number}"})
-    for file in [MISTAKES] if MISTAKES.is_file() else []:
+    for file in kept("mistakes.md"):
         for number, line in enumerate(read(file).splitlines(), 1):
             if line.startswith("- "):
                 out.append({"text": line[2:], "cause": "", "fix": "", "state": "mistake", "where": f"{rel(file)}:{number}"})
@@ -240,7 +276,7 @@ def outcomes() -> list[dict]:
 
 
 def inputs() -> list[Path]:
-    files = [CURATED, CONFIG, LOG, MISTAKES, FIXES, *problem_files(), *lesson_files()]
+    files = [CONFIG, LOG, FIXES, ROOT / ".gitmodules", *kept("curated.json"), *kept("mistakes.md"), *problem_files(), *lesson_files()]
     for folder in skill_dirs().values():
         files += [folder / "SKILL.md", *folder.glob("scripts/*"), *folder.glob("memories/*.md"),
                   *folder.glob("reference/*.md")]
@@ -251,13 +287,26 @@ def inputs() -> list[Path]:
 
 def curation() -> dict:
     """Project routing rows; a project without them still routes on skill text."""
-    return {"tasks": {}, "test": []} | (json.loads(read(CURATED)) if CURATED.is_file() else {})
+    out = {"tasks": {}, "test": []} | (json.loads(read(CURATED)) if CURATED.is_file() else {})
+    dirs = skill_dirs() if INNER else {}
+    for repo in INNER:
+        file = data_file(repo, "curated.json")
+        rows = json.loads(read(file)) if file.is_file() else {}
+        # A submodule names its skills plainly; here one may carry the submodule's name.
+        full = {name: f"{repo}:{name}" if f"{repo}:{name}" in dirs else name for name in rows.get("tasks", {})}
+        out["tasks"] |= {full[name]: asked for name, asked in rows.get("tasks", {}).items()}
+        out["test"] = [*out["test"], *([p, full.get(want, want)] for p, want in rows.get("test", []))]
+    return out
 
 
 def tracked(*patterns: str) -> list[str]:
-    done = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", *patterns], cwd=ROOT,
-                          capture_output=True, text=True, check=False)
-    return done.stdout.splitlines()
+    """Files of the main folder and of every submodule, as paths from the main folder."""
+    out = []
+    for repo, folder in {"": ROOT, **OWN_GIT}.items():
+        done = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", *patterns], cwd=folder,
+                              capture_output=True, encoding="utf-8", errors="replace", check=False)
+        out += [f"{repo}/{name}" if repo else name for name in done.stdout.splitlines() if name.rstrip("/") not in OWN_GIT]
+    return out
 
 
 def repo_map() -> list[dict]:
@@ -327,7 +376,7 @@ def build() -> dict:
         rows = curated["tasks"].get(name, [])
         scripts = [{"path": rel(p), "purpose": purpose(p)} for p in sorted(folder.rglob("*"))
                    if p.suffix in {".py", ".ps1", ".sh"} and not SKIPPED_DIRS.intersection(p.relative_to(folder).parts) and owner(p, folder) == folder]
-        skills[name] = {"file": rel(folder / "SKILL.md"), "description": description(text),
+        skills[name] = {"file": rel(folder / "SKILL.md"), "repo": home_of(rel(folder / "SKILL.md")), "description": description(text),
                         "sections": headings(text), "body": text, "scripts": scripts, "tasks": rows,
                         "pages": [{"file": rel(p), "text": f"{p.stem.replace('-', ' ')} {read(p)}"}
                                   for p in sorted((folder / "reference").glob("*.md"))],
@@ -388,14 +437,14 @@ def told(graph: dict, text: str) -> set[str]:
     return set(words(text)) - own
 
 
-def route(graph: dict, query: str, top: int = 3, router: Router | None = None) -> list[str]:
+def route(graph: dict, query: str, top: int = 3, router: Router | None = None, near: str = "") -> list[str]:
     """Best first; empty when no skill shares enough words to be worth reading."""
     if not words(query) or not graph["skills"]:
         return []
     query = f"{query} {compounds(graph, query)}"
     router = router or Router(graph)
     lexical = router.lexical(query)
-    scores = router.rank(query)
+    scores = router.rank(query, near)
     ranked = list(scores)
     asked = told(graph, query)
 
@@ -407,7 +456,7 @@ def route(graph: dict, query: str, top: int = 3, router: Router | None = None) -
     # A real match shares two words with a curated row, one word only that skill's rows use, or its name.
     def named(name: str) -> bool:
         # Example requests vouch for a skill; without any, only its whole name does.
-        parts = set(words(name.replace("-", " ")))
+        parts = set(words(name.rpartition(":")[2].replace("-", " ")))
         return bool(parts & asked) if graph["skills"][name]["tasks"] else parts <= asked
 
     def meant(name: str) -> bool:
@@ -425,10 +474,10 @@ def route(graph: dict, query: str, top: int = 3, router: Router | None = None) -
             and (graph["skills"][s]["tasks"] or meant(s))]
 
 
-def brief(graph: dict, query: str) -> str:
+def brief(graph: dict, query: str, near: str = "") -> str:
     out = []
     cache = summaries()
-    for name in route(graph, query):
+    for name in route(graph, query, near=near):
         skill = graph["skills"][name]
         hits = [s for score, s in idf_rank(query, skill["sections"], "heading")[:2] if score > 0.15]
         where = "; ".join(f"L{s['line']} {s['heading'][:50]}" for s in hits)
@@ -438,7 +487,7 @@ def brief(graph: dict, query: str) -> str:
             out.append(f"      {cache[name]['gist']}")
     routed = bool(out)
     if routed:
-        shown = route(graph, query)
+        shown = route(graph, query, near=near)
         top = graph["skills"][shown[0]]
         asked = set(words(query))
         fits = [s for s in top["scripts"] if asked & set(words(f"{Path(s['path']).stem} {s['purpose']}"))][:3]
@@ -453,7 +502,8 @@ def brief(graph: dict, query: str) -> str:
     out = out or ["skill: no match, search normally"]
     out += [f"doc   {d['file']}" for score, d in idf_rank(query, graph["docs"], "text")[:2] if score >= (0.4 if d["file"].endswith("/") else 0.55)]
     out += [f"past  [{x['state']}] {x['text'][:110]}  {x['where']}"
-            for score, x in idf_rank(" ".join(told(graph, query)), graph["lessons"], "text", need=3)[:3]
+            for score, x in sorted(idf_rank(" ".join(told(graph, query)), graph["lessons"], "text", need=3)[:9],
+                                   key=lambda hit: -hit[0] - (0.15 if near and home_of(hit[1]["where"]) == near else 0))[:3]
             if score >= (0.25 if x["state"] == "mistake" else 0.35)]
     # With no skill matched, loose word overlap with old lessons is noise; recorded mistakes still show.
     return "\n".join(out if routed else [out[0], *[line for line in out[1:] if line.startswith(("doc", "past  [mistake]"))]])
@@ -518,27 +568,28 @@ def remember(kind: str, what: str) -> None:
 
 def rewrite_mistake(key: str, new: str) -> None:
     """Replace one line of mistakes.md, found by its fingerprint: a row changed meanwhile is refused, not overwritten."""
-    kept = read(MISTAKES).splitlines() if MISTAKES.is_file() else []
-    at = next((i for i, line in enumerate(kept) if line.startswith("- ") and fingerprint(line[2:])[:6] == key), None)
-    if at is None:
+    file, at = next(((file, i) for file in kept("mistakes.md") for i, line in enumerate(read(file).splitlines())
+                     if line.startswith("- ") and fingerprint(line[2:])[:6] == key), (None, 0))
+    if file is None:
         raise SystemExit(f"no recorded mistake {key}: it was changed or removed; read again")
-    old = kept[at][2:]
-    kept[at:at + 1] = [f"- {old[:10]} {new}"] if new else []
-    temp = MISTAKES.with_suffix(f".{os.getpid()}.tmp")
-    temp.write_text("\n".join(kept) + "\n", encoding="utf-8", newline="\n")
-    os.replace(temp, MISTAKES)
+    rows = read(file).splitlines()
+    old = rows[at][2:]
+    rows[at:at + 1] = [f"- {old[:10]} {new}"] if new else []
+    temp = file.with_suffix(f".{os.getpid()}.tmp")
+    temp.write_text("\n".join(rows) + "\n", encoding="utf-8", newline="\n")
+    os.replace(temp, file)
     remember("reworded" if new else "forgotten", old)
     if new and review_comments:
-        review_comments.rename(key, fingerprint(kept[at][2:])[:6])
+        review_comments.rename(key, fingerprint(rows[at][2:])[:6])
 
 
 def one_line(text: str) -> str:
     return " ".join(text.split())
 
 
-def scaffold(name: str, what: str, asked: str) -> str:
+def scaffold(name: str, what: str, asked: str, repo: str = "") -> str:
     """A new project tool = a skill folder with a script and a routing row, so the next task finds it."""
-    folder = SKILL_ROOTS[0] / name
+    folder = (INNER[repo] / ".claude" / "skills" if repo else SKILL_ROOTS[0]) / name
     if folder.exists():
         raise SystemExit(f"{rel(folder)} exists: add to it instead")
     script = folder / "scripts" / f"{name.replace('-', '_')}.py"
@@ -547,9 +598,11 @@ def scaffold(name: str, what: str, asked: str) -> str:
                       encoding="utf-8", newline="\n")
     (folder / "SKILL.md").write_text(f"---\nname: {name}\ndescription: {json.dumps(what, ensure_ascii=False)}\n---\n\n# {name}\n\n## Run\n\n`{rel(script)}`\n",
                                      encoding="utf-8", newline="\n")
-    curated = curation()
+    rows = data_file(repo, "curated.json")
+    curated = {"tasks": {}, "test": []} | (json.loads(read(rows)) if rows.is_file() else {})
     curated["tasks"][name] = [asked]
-    CURATED.write_text(json.dumps(curated, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    rows.parent.mkdir(parents=True, exist_ok=True)
+    rows.write_text(json.dumps(curated, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
     remember("skill", name)
     return f"created {rel(script)} and {rel(folder / 'SKILL.md')}"
 
@@ -843,7 +896,7 @@ def findings(graph: dict) -> list[dict]:
             if re.search(r"\bif\b.*\bexists\b", line, re.I):
                 continue  # the skill itself says the file may be absent
             for path in re.findall(r"`((?:tools|scripts|deploy|reference|\.claude|\.agents)/[\w./-]+\.(?:py|ps1|sh|md|json))\b", line):
-                if not (ROOT / path).exists() and not (page.parent / path).exists():
+                if not any((top / path).exists() for top in (ROOT, page.parent, *([INNER[skill["repo"]]] if skill["repo"] else []))):
                     out.append(f"dead path {path}: {skill['file']}:{number}")
     for rule in rules():
         try:
@@ -963,7 +1016,7 @@ def add_hooks(target: Path, events: list[tuple[str, str]], skill: str = "skillgr
 ENGINE = ["skills/skillgraph/SKILL.md", "skills/skillgraph/.gitignore", "skills/skillgraph/scripts/sg.py",
           "skills/skillgraph/scripts/router.py", "skills/skillgraph/scripts/graph.py",
           "skills/skillgraph/scripts/checks.py",
-          "skills/skillgraph/scripts/launch.py", "skills/skillgraph/scripts/state.py", "skills/skillgraph/scripts/stop.py", "skills/skillgraph/scripts/usage.py",
+          "skills/skillgraph/scripts/launch.py", "skills/skillgraph/scripts/repos.py", "skills/skillgraph/scripts/state.py", "skills/skillgraph/scripts/stop.py", "skills/skillgraph/scripts/usage.py",
           "skills/skill-architect/SKILL.md",
           "skills/skill-architect/scripts/architect_skills.py", "skills/skill-doctor/SKILL.md",
           "skills/skill-doctor/.gitignore", "skills/review-comments/SKILL.md", "skills/review-comments/.gitignore",
@@ -1034,7 +1087,9 @@ def main() -> None:
     amend.add_argument("what")
     amend.add_argument("rule")
     sub.add_parser("forget").add_argument("mistake", help="its id")
+    learn.add_argument("--repo", choices=["main", *INNER], help="submodule it is about (default: where you are, or the skill's)")
     new = sub.add_parser("new")
+    new.add_argument("--repo", choices=["main", *INNER], help="submodule that gets the skill (default: where you are)")
     new.add_argument("name")
     new.add_argument("what", help="one line: what the tool does")
     new.add_argument("asked", help="words a user would ask it with")
@@ -1044,14 +1099,21 @@ def main() -> None:
     verdict.add_argument("finding", help="the id doctor prints")
     verdict.add_argument("status", choices=["approved", "rejected", "deferred"])
     sub.add_parser("usage").add_argument("--days", type=int, default=7)
-    for name in ("doctor", "eval", "build", "hook", "guard", "stop", "state"):
+    for name in ("doctor", "eval", "build", "hook", "guard", "stop", "state", "repos"):
         sub.add_parser(name)
     args = parser.parse_args()
 
     if args.command == "learn" and args.skill and args.skill not in skill_dirs():
         raise SystemExit(f"unknown skill: {args.skill}")
+    if args.command == "repos":
+        print(project())
+        return
+    here = repos.near("", os.getcwd(), "", ROOT, INNER)
     if args.command == "learn":
-        with MISTAKES.open("a", encoding="utf-8", newline="\n") as ledger:
+        repo = here or (home_of(rel(skill_dirs()[args.skill] / "SKILL.md")) if args.skill else "")
+        repo = {None: repo, "main": ""}.get(args.repo, args.repo)
+        data_file(repo, "mistakes.md").parent.mkdir(parents=True, exist_ok=True)
+        with data_file(repo, "mistakes.md").open("a", encoding="utf-8", newline="\n") as ledger:
             ledger.write(f"- {date.today().isoformat()} {one_line(args.what)} Rule: {one_line(args.rule)}\n")
         if args.skill:
             record(args.what, args.skill, 1)
@@ -1079,7 +1141,7 @@ def main() -> None:
         print(ask(args.question, args.file))
         return
     if args.command == "new":
-        print(scaffold(args.name, args.what, args.asked))
+        print(scaffold(args.name, args.what, args.asked, {None: here, "main": ""}.get(args.repo, args.repo)))
         return
     if args.command == "guard":
         # Claude Code PreToolUse. Exit 2 refuses the call and shows stderr to the agent.
@@ -1108,14 +1170,16 @@ def main() -> None:
     if args.command == "hook":
         # Claude Code UserPromptSubmit: stdout joins the context. Silent unless the graph has something.
         sys.stdin.reconfigure(encoding="utf-8")
-        prompt = json.load(sys.stdin).get("prompt", "")
+        event = json.load(sys.stdin)
+        prompt = event.get("prompt", "")
         import launch
         if asked := re.match(launch.ASKED, prompt):
             print(launch.reply(asked[1] or ""))
             return
         if len(words(prompt)) < 3:
             return
-        found = brief(load(), prompt[:600])
+        near = repos.near(prompt, event.get("cwd", ""), event.get("transcript_path", ""), ROOT, INNER)
+        found = brief(load(), prompt[:600], near)
         lines = [] if found == "skill: no match, search normally" else found.splitlines()
         lines += memories(prompt[:600])
         if lines:
@@ -1145,7 +1209,7 @@ def main() -> None:
         (DATA / "USAGE.md").write_text(text + "\n", encoding="utf-8")
         print(text)
     elif args.command == "brief":
-        print(brief(graph, " ".join(args.words)))
+        print(brief(graph, " ".join(args.words), repos.near(" ".join(args.words), os.getcwd(), "", ROOT, INNER)))
     elif args.command == "tools":
         report = tools(graph)
         if args.write:

@@ -73,3 +73,12 @@ def test_typed_in_the_chat_it_starts_and_stops_without_the_model(tmp_path: Path,
         assert "already running" in typed("/skillgraph dashboard")["reason"]
     finally:
         assert typed("/skillgraph dashboard stop")["reason"] == "Dashboard stopped."
+
+
+def test_one_repo_of_several_shows_only_its_own() -> None:
+    rows = [{"repo": "backend", "id": 1}, {"repo": "shop", "id": 2}, {"id": 3}]
+    kinds = ("mistakes", "skills", "findings", "history")
+    state = dict.fromkeys(kinds, rows) | {"repo": "shop", "comments": [1]}
+    assert dashboard.only(state, "") is state
+    assert dashboard.only(state, "backend") == state | dict.fromkeys(kinds, rows[:1])
+    assert dashboard.only(state, "shop") == state | dict.fromkeys(kinds, rows[1:])

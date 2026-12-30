@@ -19,6 +19,7 @@ SATURATION = 1.4    # BM25 k1: how quickly repeats of a word stop counting
 LENGTH_NORM = 0.55  # BM25 b: how much long skills are discounted
 EXAMPLE_PRIOR = 0.3
 OUTCOME_LIMIT = 3.0
+NEARBY = 1.5
 ALIKE = 2             # words two requests must share; on one shared word, rewards sent held-out prompts astray
 DOUBT = 0.2
 DETOUR = 0.5         # a skill passed over is weaker evidence than a skill used
@@ -38,7 +39,7 @@ def words(text: str) -> Counter:
 
 
 def fields(name: str, skill: dict) -> dict[str, str]:
-    return {"examples": " ".join(skill["tasks"]), "name": name.replace("-", " "), "description": skill["description"],
+    return {"examples": " ".join(skill["tasks"]), "name": re.sub(r"[-:/]", " ", name), "description": skill["description"],
             "headings": " ".join(s["heading"] for s in skill["sections"]),
             "scripts": " ".join(s["path"] for s in skill["scripts"]),
             # Text moved to reference/ is still what the skill is about.
@@ -48,6 +49,7 @@ def fields(name: str, skill: dict) -> dict[str, str]:
 class Router:
     def __init__(self, graph: dict):
         self.outcomes = graph.get("outcomes", [])
+        self.home = {name: skill.get("repo", "") for name, skill in graph["skills"].items()}
         self.examples = {name: len(skill["tasks"]) for name, skill in graph["skills"].items()}
         self.bags: dict[str, Counter] = {}
         for name, skill in graph["skills"].items():
@@ -89,10 +91,11 @@ class Router:
                     lost += DETOUR * weight
         return OUTCOME_LIMIT * (won - lost) / (won + lost + DOUBT)
 
-    def rank(self, query: str) -> dict[str, float]:
-        """Every skill with its share of belief, best first."""
+    def rank(self, query: str, near: str = "") -> dict[str, float]:
+        """Every skill with its share of belief, best first. Skills of the submodule being worked in (`near`) lead."""
         asked = set(words(query))
         scores = {name: value + EXAMPLE_PRIOR * math.log1p(self.examples[name]) + self.outcome(name, asked)
+                  + (NEARBY if near and value and self.home[name] == near else 0.0)
                   for name, value in self.lexical(query).items()}
         if not scores:
             return {}

@@ -62,6 +62,21 @@ flowchart LR
 | `usage --days 7` | token report: by kind, day and session, what loads every time, what to change |
 | `doctor`, `eval` | routing health and accuracy on your own prompts |
 
+### A repo of repos
+
+Install it once, in the folder you start your agent from. `sg.py repos` says what that folder is and what it uses:
+
+```text
+shop is a repo of repos
+  .  (main folder)  31 skills, 7 mistakes
+  backend  (submodule)  4 skills, 2 mistakes
+  packages/ui  (package)  1 skills, 0 mistakes
+  tools/borrowed  (separate clone)  not used, not part of this repo: list it under repos_add in config.yaml to use it
+```
+
+Each part keeps its own skills and mistakes in its own `.claude/skills`, and the part being worked in comes first.
+A single repo needs none of this and works the same as before.
+
 ### Dashboard
 
 See and correct what it learned without knowing the folders. From your repo root:
