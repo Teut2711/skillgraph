@@ -51,6 +51,13 @@ injects a two-line gist; `$SG ask "<question>"` for general information.
 
 A recorded mistake that a script can check should become that check, not stay a note.
 
+Its patterns only help: a `script` line does not say that the script is safe to run, so read what it does first. Corrections are
+noticed in English and some Hindi only; when the user corrects you in any other way or language, record it all the same.
+
+**Before writing anything down**: is it so every time this work is done? Then it goes in the skill. Was it so on a day, or for
+one case? Then it goes in `<skill>/memories/<day>-<name>.md`, linked from the skill. `/skillgraph architect kinds` finds the
+ones that were mixed up.
+
 ## A repo of repos
 
 Run from the main folder, `$SG repos` says what kind of project it is and lists its parts. Submodules, and folders with a

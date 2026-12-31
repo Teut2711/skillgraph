@@ -2,23 +2,30 @@
 
     architect_skills.py report [repo]                           sizes, long descriptions, largest sections
     architect_skills.py dupes [repo]                            paragraphs repeated across skills
-    architect_skills.py concerns [repo]                         skills full of dated incident detail
+    architect_skills.py layout                                  which folders hold text, to learn where memories are kept
+    architect_skills.py kinds [repo] [--most 10] [--all]                skill text and memories that may be mixed up, to judge
+    architect_skills.py judge <file> --heading "..." --is skill|memory|both   remember the verdict until the text changes
     architect_skills.py purge [repo] [--apply]                  move big reference sections of oversize skills out
-    architect_skills.py split <skill> --heading "..." [--apply] move a section to reference/ (dry run without --apply)
+    architect_skills.py split <skill> --heading "..." [--apply] move a section to reference/ (dry run without --apply);
+                                                                what was so on a day: --to memories
 """
 from __future__ import annotations
 
 import argparse
 import re
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skillgraph" / "scripts"))
-from sg import INNER, ROOT, home_of, rel, skill_dirs  # noqa: E402  (one definition of where skills are)
+import kinds  # noqa: E402
+import shared  # noqa: E402
+from sg import INNER, KINDS, ROOT, SETTINGS, home_of, load, misplaced, read, rel, skill_dirs, tokens, tracked, unread_skills  # noqa: E402  (one definition of where skills are)
+from state import own  # noqa: E402
 
 BIG_FILE = 15_000
 BIG_DESCRIPTION = 400
+FOLDERS = 60  # listed by layout
 # Sections an agent must always have in front of it are never moved by purge.
 KEEP = re.compile(r"must|first|every time|gotcha|pitfall|mistake|important|required|rule|safety|gate|approv|delete|workflow|checklist|never|before|warning|loop", re.I)
 DEFINITION = re.compile(r"^ {0,3}\[([^\]\n]+)\]:\s*\S+.*$", re.M)
@@ -99,7 +106,7 @@ def one_level_down(body: str) -> str:
     return re.sub(r"(\]\()(?![a-z][a-z0-9+.-]*:|#|/)([^)\s]+)", r"\1../\2", body, flags=re.I)
 
 
-def split(name: str, heading: str, apply: bool) -> None:
+def split(name: str, heading: str, apply: bool, to: str = "reference") -> None:
     path = skill_pages().get(name)
     if not path:
         sys.exit(f"no skill named {name}")
@@ -116,13 +123,17 @@ def split(name: str, heading: str, apply: bool) -> None:
     wanted = [m.group(0) for m in DEFINITION.finditer(text)
               if f"[{m.group(1)}]".lower() in section.lower() and m.group(0) not in section]
     body = one_level_down("\n".join([section, *([""] if wanted else []), *wanted])) + "\n"
-    slug = re.sub(r"[^a-z0-9]+", "-", heading.lower()).strip("-")[:60] or "section"
-    target = path.parent / "reference" / f"{slug}.md"
+    slug = "-".join(tokens(heading))[:60].strip("-") or "section"
+    if to == "memories" and (day := re.search(kinds.DAY, heading)):  # memories sort by their day
+        slug = f"{day[0]}-{slug.replace(day[0], '')}".replace("--", "-").strip("-")
+    target = path.parent / to / f"{slug}.md"
     if target.exists():
         sys.exit(f"{target} already exists")
-    pointer = [lines[start], "", f"Read [reference/{slug}.md](reference/{slug}.md) when this comes up.", ""]
+    link = f"[{to}/{slug}.md]({to}/{slug}.md)"
+    said = f"Memory of what was so then: {link}. Check that it still is." if to == "memories" else f"Read {link} when this comes up."
+    pointer = [lines[start], "", said, ""]
     rest = "\n".join(lines[:start] + pointer + lines[end:])
-    print(f"{name}: {heading!r}, {len(body):,} characters to reference/{slug}.md; "
+    print(f"{name}: {heading!r}, {len(body):,} characters to {to}/{slug}.md; "
           f"SKILL.md {len(text):,} -> {len(rest):,}")
     if not apply:
         print("dry run, nothing written (--apply to do it)")
@@ -158,38 +169,103 @@ def purge(apply: bool, repo: str) -> None:
             print(f"{name}: still {left:,} characters; the rest is rules and workflow, edit by hand with the user")
 
 
-def concerns(repo: str) -> None:
-    """A skill that tells one incident's story belongs partly in a note: dated lines are the sign."""
-    for name, path in skill_pages(repo).items():
-        dated = [n for n, line in enumerate(text_of(path).split("\n"), 1) if re.search(r"\b20\d\d-\d\d-\d\d\b", line)]
-        if len(dated) >= 3:
-            print(f"{len(dated):>4} dated lines  {name}  (first at line {dated[0]})")
+TEST = """Read each part, then judge it. The test: is it so every time this work is done? skill. Was it so on a day, for one case,
+or is it what somebody did or decided? memory. A rule that names its source or date is still a rule: skill. Some are both.
+  right place, or to move:  judge <file> --heading "<title>" --is skill|memory|both
+  then show the user what would move, and only when they agree:
+  memory in a skill:        split <skill> --heading "<title>" --to memories --apply
+  rule in a memory:         write the rule in the skill, without the case's names and numbers; leave a link to it in the memory
+  (whole file), (opening), and titles used twice: split cannot take them, move those by hand
+  both:                     the rule stays in the skill, what happened goes to memories/<day>-<name>.md, linked from the rule"""
+
+
+def layout() -> None:
+    """Facts only. What this project calls a memory is for the agent to find out."""
+    files = {*tracked("*.md", "*.mdx", "*.txt", "*.rst", "*.mdc")}
+    for folder in skill_dirs().values():
+        if folder.is_relative_to(ROOT):
+            files |= {rel(p) for p in [folder / "SKILL.md", *kinds.memory_files(folder, ROOT)]}
+    held: dict[str, list[str]] = defaultdict(list)
+    for file in sorted(files):
+        held[Path(file).parent.as_posix()].append(file)
+    rows = []
+    for folder, inside in held.items():
+        taken = Counter("memory" if kinds.is_memory(f) else "skill" if Path(f).name == "SKILL.md" else "?" for f in inside)
+        rows.append((taken["?"], folder, inside, taken))
+    for _, folder, inside, taken in sorted(rows, key=lambda row: (-row[0], row[1]))[:FOLDERS]:
+        unknown = [Path(f).name for f in inside if not kinds.is_memory(f) and Path(f).name != "SKILL.md"]
+        names = unknown or [Path(f).name for f in inside]
+        print(f"{folder}/  {', '.join(f'{n} {kind}' for kind, n in taken.items())}: {', '.join(names[:4])}")
+    if len(rows) > FOLDERS:
+        print(f"... and {len(rows) - FOLDERS} more folders")
+    if elsewhere := unread_skills():
+        print(f"\nSKILL.md files in folders that are not read, copies or not: {', '.join(elsewhere)}. Look, then propose skill_roots.")
+    for pattern in SETTINGS["memory_files"]:
+        if not any(kinds.place(pattern.removeprefix("./")).fullmatch(file) for file in files):
+            print(f"\nmemory_files: {pattern!r} matches no text file; patterns start at the main folder")
+    print("""
+"?" is text that is taken for neither. Open one or two files in each folder that may hold notes on what happened, was decided or
+is so for now, whatever they are called and in whatever language. Propose their patterns to the user, then add them to
+memory_files in .claude/skills/skillgraph/config.json, for example "docs/journal/*.md" or ".cursor/notes/**/*.md".""")
+
+
+def list_kinds(repo: str, most: int, everything: bool) -> None:
+    """Skill text and memories that may have been mixed up: patterns pick, the agent judges."""
+    left = [r for r in misplaced(own(load())) if not repo or (home_of(r["file"]) or "main") == repo]
+    rows = left if everything else [r for r in left if r["sure"]]
+    for row in rows[:most]:
+        asked = "a memory in a skill" if row["kept"] == "skill" else "a rule in a memory"
+        sure = f"judged {row['judged']}" if row["judged"] else {2: "likely", 1: "maybe", 0: "no sign"}[row["sure"]]
+        print(f"{sure}: {asked}?  {row['file']}  \"{row['title']}\"")
+        for sign in row["signs"]:
+            print(f"      {sign}")
+    unseen = len(left) - len(rows)
+    print(f"\n{min(most, len(rows))} of {len(rows)} shown (--most N)" if rows else "No pattern matched.")
+    if unseen:
+        print(f"{unseen} more parts were not judged and show no sign. That proves nothing, least of all in another language: --all")
+    print(TEST)
 
 
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("report", "dupes", "concerns", "purge"):
+    for name in ("report", "dupes", "kinds", "purge"):
         step = commands.add_parser(name)
         step.add_argument("repo", nargs="?", default="", choices=["", "main", *INNER], help="one repo (default: every one)")
         if name == "purge":
             step.add_argument("--apply", action="store_true")
+        if name == "kinds":
+            step.add_argument("--most", type=int, default=10)
+            step.add_argument("--all", action="store_true", help="also the parts no pattern matched")
+    commands.add_parser("layout")
+    verdict = commands.add_parser("judge")
+    verdict.add_argument("file")
+    verdict.add_argument("--heading", required=True)
+    verdict.add_argument("--is", dest="verdict", required=True, choices=["skill", "memory", "both"])
     move = commands.add_parser("split")
     move.add_argument("skill")
     move.add_argument("--heading", required=True)
+    move.add_argument("--to", choices=["reference", "memories"], default="reference")
     move.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     if args.command == "report":
         report(args.repo)
     elif args.command == "dupes":
         dupes(args.repo)
-    elif args.command == "concerns":
-        concerns(args.repo)
+    elif args.command == "kinds":
+        list_kinds(args.repo, args.most, args.all)
+    elif args.command == "layout":
+        layout()
+    elif args.command == "judge":
+        file = Path(args.file).as_posix()
+        if not (ROOT / file).is_file():
+            sys.exit(f"no file {file} (as listed by kinds, from the main folder)")
+        print(kinds.judge(KINDS, file, read(ROOT / file), args.heading, args.verdict, shared.me(ROOT)))
     elif args.command == "purge":
         purge(args.apply, args.repo)
     else:
-        split(args.skill, args.heading, args.apply)
+        split(args.skill, args.heading, args.apply, args.to)
 
 
 if __name__ == "__main__":

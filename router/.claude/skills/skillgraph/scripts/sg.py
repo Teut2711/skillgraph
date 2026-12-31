@@ -48,11 +48,12 @@ from datetime import date
 from pathlib import Path
 
 import checks
+import kinds
 import repos
 import shared
 from graph import activate, edges
 
-from router import Router, fields, weigh, words
+from router import Router, fields, tokens, weigh, words
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "review-comments" / "scripts"))
 try:
@@ -79,14 +80,15 @@ RULES = DATA / "rules.json"
 SEEN = DATA / "seen.json"
 DECISIONS = DATA / "decisions.json"
 HISTORY = DATA / "history.jsonl"
+KINDS = DATA / "kinds.json"  # what was judged a skill or a memory; in git, so a team reads each text once
 BASE = {"skillgraph", "skill-doctor", "skill-architect", "tool-smith", "hook-plugin", "review-comments"}
 ROW_SHARE, EARNED = 0.4, 1.0  # scored on 300 real prompts: right names 22% -> 67%, silent when none fits 52% -> 95%
 SUGGESTED = 0.5  # reward for opening a skill the brief had named
 # A script whose path or first lines name a change is shown with a warning, not as something to just run.
-MUTATES = re.compile(r"(?<![a-z])(delete|truncate|drop|destroy|wipe|reset|restart|rollout|deploy|apply|push|kill|purge|migrate|backfill)(?![a-z])", re.I)
+MUTATES = re.compile(r"(?<![a-z])(delete|truncate|drop|destroy|wipe|remove|overwrite|reset|restart|rollout|deploy|release|publish|send|apply|push|kill|purge|migrate|backfill)(?:e?s)?(?![a-z])", re.I)
 DEFAULTS = {"skill_roots": [".claude/skills", ".agents/skills", "~/.claude/skills"],
             "doc_dirs": [".claude/agents", ".claude/commands", ".claude/codemaps", ".claude/flows", ".claude/incidents", "docs"],
-            "problem_tables": [], "lesson_files": [], "repos": {}, "repos_add": [], "repos_skip": [],
+            "problem_tables": [], "lesson_files": [], "memory_files": [], "repos": {}, "repos_add": [], "repos_skip": [],
             "dashboard": {"enabled": True}, "opencode": {"enabled": False, "model": "", "summarize": []}}
 
 
@@ -111,13 +113,16 @@ def located(name: str) -> Path:
     return path if path.is_absolute() else ROOT / path
 
 
+kinds.declare(SETTINGS["memory_files"])
 SKILL_ROOTS = [located(p) for p in SETTINGS["skill_roots"]]
 PARTS = repos.inspect(ROOT, SETTINGS["repos_add"], SETTINGS["repos_skip"])
 INNER = {part["path"]: part["folder"] for part in PARTS if not part["why"]}
 OWN_GIT = {name: folder for name, folder in INNER.items() if (folder / ".git").exists()}
 DOC_DIRS = [located(p) for p in SETTINGS["doc_dirs"]]
 DOC_DIRS += [folder / p for folder in INNER.values() for p in SETTINGS["doc_dirs"] if p.startswith(".")]
-TRANSCRIPTS = Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(ROOT))
+TRANSCRIPTS = (Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+               / (os.environ.get("CLAUDE_CODE_PROJECT_DIR_NAME") or re.sub(r"[^A-Za-z0-9]", "-", str(ROOT))))
+SCRIPTS = {".py", ".ps1", ".sh", ".bash", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".php", ".lua", ".go", ".bat", ".cmd"}
 SKIPPED_DIRS = {".venv", "node_modules", "__pycache__", "reference", "templates", "examples", "memories"}
 HEADING = re.compile(r"^(#{2,3})\s+(.*?)\s*$")
 FRONT = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n", re.S)
@@ -290,7 +295,7 @@ def outcomes() -> list[dict]:
 def inputs(folders: dict[str, Path]) -> list[Path]:
     files = [CONFIG, LOG, FIXES, ROOT / ".gitmodules", *kept("curated.json"), *kept("mistakes.md"), *problem_files(), *lesson_files()]
     for folder in folders.values():
-        files += [folder / "SKILL.md", *folder.glob("scripts/*"), *folder.glob("memories/*.md"),
+        files += [folder / "SKILL.md", *folder.glob("scripts/*"), *kinds.memory_files(folder, ROOT),
                   *folder.glob("reference/*.md")]
     for folder in DOC_DIRS:
         files += (f for f in folder.rglob("*.md") if f.parent.name != "skillgraph")
@@ -310,11 +315,25 @@ def curation() -> dict:
     return out
 
 
+def walked(patterns: tuple[str, ...]) -> list[str]:
+    """The same for a folder that is not in git: everything but what tools put there."""
+    out = []
+    for top, inner, names in os.walk(ROOT):
+        inner[:] = sorted(d for d in inner if d not in {".git", ".venv", "venv", "node_modules", "__pycache__", "target", "dist", "build"})
+        shown = [Path(top, name).relative_to(ROOT).as_posix() for name in sorted(names)]
+        out += [name for name in shown if not patterns or any(fnmatch.fnmatchcase(name, p) for p in patterns)]
+        if len(out) > 20_000:
+            break
+    return out
+
+
 def tracked(*patterns: str) -> list[str]:
     """Files of the main folder and of every submodule, as paths from the main folder."""
     out = []
+    if not shared.git(ROOT, "rev-parse", "--git-dir"):
+        return walked(patterns)
     for repo, folder in {"": ROOT, **OWN_GIT}.items():
-        listed = shared.git(folder, "ls-files", "-co", "--exclude-standard", *patterns)
+        listed = shared.git(folder, "-c", "core.quotePath=off", "ls-files", "-co", "--exclude-standard", *patterns)
         out += [f"{repo}/{name}" if repo else name for name in listed.splitlines() if name.rstrip("/") not in OWN_GIT]
     return out
 
@@ -385,10 +404,15 @@ def owner(file: Path, top: Path) -> Path:
     return next((p for p in file.parents if p == top or (p / "SKILL.md").is_file()), top)
 
 
+def is_script(file: Path, folder: Path) -> bool:
+    """Something to run. Other languages only where scripts are kept: elsewhere in a skill they are templates and samples."""
+    return file.suffix in {".py", ".ps1", ".sh"} or (file.suffix in SCRIPTS and bool({"scripts", "bin"} & set(file.relative_to(folder).parts[:-1])))
+
+
 def purpose(script: Path) -> str:
     """A script's first line of docstring or comment."""
-    found = re.search(r'^\s*(?:"""|\'\'\'|#(?!!)|<#)\s*(.+)$', read(script)[:600], re.M)
-    return found.group(1).strip().strip('"\'')[:90] if found else ""
+    found = re.search(r'^\s*(?:"""|\'\'\'|#(?!!)|<#|//|/\*+|--\s|::|REM\s)\s*(.*\w.*)$', read(script)[:600], re.M)
+    return found.group(1).strip().strip('"\'*/ ')[:90] if found else ""
 
 
 def index(skills: dict, before: dict) -> None:
@@ -411,13 +435,13 @@ def build() -> dict:
         text = read(folder / "SKILL.md")
         rows = curated["tasks"].get(name, [])
         scripts = [{"path": rel(p), "purpose": purpose(p)} for p in sorted(folder.rglob("*"))
-                   if p.suffix in {".py", ".ps1", ".sh"} and not SKIPPED_DIRS.intersection(p.relative_to(folder).parts) and owner(p, folder) == folder]
+                   if is_script(p, folder) and not SKIPPED_DIRS.intersection(p.relative_to(folder).parts) and owner(p, folder) == folder]
         skills[name] = {"file": rel(folder / "SKILL.md"), "repo": home_of(rel(folder / "SKILL.md")), "description": description(text),
                         "sections": headings(text), "body": text, "scripts": scripts, "tasks": rows,
                         "pages": [{"file": rel(p), "text": f"{p.stem.replace('-', ' ')} {read(p)}"}
                                   for p in sorted((folder / "reference").glob("*.md"))],
                         "notes": [{"file": rel(p), "text": f"{p.stem.replace('-', ' ')} {read(p)[:400]}"}
-                                  for p in sorted((folder / "memories").glob("*.md")) if p.stem != "README"]}
+                                  for p in kinds.memory_files(folder, ROOT)]}
         tasks += [{"task": row, "skill": name} for row in rows]
     docs = []
     for folder in DOC_DIRS:
@@ -465,17 +489,24 @@ def idf_rank(query: str, items: list[dict], key: str, need: int = 2) -> list[tup
 
 def compounds(graph: dict, query: str) -> str:
     """Skill names typed apart: "skill graph" means skillgraph."""
-    typed = re.findall(r"[a-z0-9]+", query.lower())
+    typed = tokens(query)
     joined = {a + b for a, b in zip(typed, typed[1:])}
     return " ".join(name for name in graph["skills"] if name.replace("-", "") in joined)
 
 
 def told(graph: dict, text: str) -> set[str]:
     """The words that can tell skills apart. The repo's own name is in half its skills, so it says nothing."""
-    own = set(words(re.sub(r"[^A-Za-z0-9]", " ", ROOT.name)))
+    own = set(words(ROOT.name))
     if any(set(words(name.replace("-", " "))) == own for name in graph["skills"]):
         return set(words(text))
     return set(words(text)) - own
+
+
+def typed_whole(name: str, asked: set[str], query: str) -> bool:
+    """Was the skill's whole name said? One made of little words only ("big") must really be there, or it would fit everything."""
+    called = name.rpartition(":")[2].replace("-", " ")
+    parts = set(words(called))
+    return parts <= asked if parts else bool(tokens(called)) and set(tokens(called)) <= set(tokens(query))
 
 
 def route(graph: dict, query: str, top: int = 3, router: Router | None = None, near: str = "") -> list[str]:
@@ -498,7 +529,7 @@ def route(graph: dict, query: str, top: int = 3, router: Router | None = None, n
     def titled(name: str) -> bool:
         # Example requests vouch for a skill; without any, only its whole name does.
         parts = set(words(name.rpartition(":")[2].replace("-", " ")))
-        return bool(parts & asked) if graph["skills"][name]["tasks"] else parts <= asked
+        return bool(parts & asked) if graph["skills"][name]["tasks"] else typed_whole(name, asked, query)
 
     def earned(name: str) -> bool:
         return router.outcome(name, set(words(query))) >= EARNED
@@ -527,7 +558,7 @@ def certain(graph: dict, query: str, name: str, router: Router) -> bool:
     query = f"{query} {compounds(graph, query)}"
     asked, skill = told(graph, query), graph["skills"][name]
     rows = [set(words(row)) for row in skill["tasks"]]
-    return (set(words(name.rpartition(":")[2].replace("-", " "))) <= asked
+    return (typed_whole(name, asked, query)
             or any(len(asked & row) >= 2 and len(asked & row) >= ROW_SHARE * len(row) for row in rows)
             or (not rows and len(asked & set(words(skill["description"]))) >= 3)
             or router.outcome(name, set(words(query))) >= EARNED)
@@ -565,10 +596,10 @@ def brief(graph: dict, query: str, near: str = "") -> str:
         asked = set(words(query))
         fits = [s for s in top["scripts"] if asked & set(words(f"{Path(s['path']).stem} {s['purpose']}"))][:3]
         risky = [s for s in fits if MUTATES.search(f"{Path(s['path']).stem} {s['purpose']}")]
-        out += [f"run   {s['path']}" for s in fits if s not in risky]
+        out += [f"script {s['path']}" for s in fits if s not in risky]
         out += [f"ask first, it changes things: {s['path']}" for s in risky]
         out += [f"page  {p['file']}" for score, p in idf_rank(query, top.get("pages", []), "text")[:1] if score >= 0.4]
-        out += [f"note  {n['file']}" for score, n in idf_rank(query, top.get("notes", []), "text")[:2] if score >= 0.4]
+        out += [f"memory of what was so then, check that it still is: {n['file']}" for score, n in idf_rank(query, top.get("notes", []), "text")[:2] if score >= 0.4]
         out += review_comments.waiting(set(shown)) if review_comments else []
         lit = [(name, why) for name, _, why in activate(shown, graph.get("edges", {})) if name not in shown][:3]
         out += ["also  " + ", ".join(f"{name} ({why})" for name, why in lit)] if lit else []
@@ -757,10 +788,10 @@ def failing_commands(history: list) -> list[tuple[int, int, str]]:
 
 def script_families(history: list) -> list[str]:
     """Folders of loose scripts that get run a lot: they want one CLI, or to join the CLI beside them."""
-    listed = tracked("*.py", "*.sh", "*.ps1")
+    listed = tracked(*(f"*{end}" for end in sorted(SCRIPTS)))
     ran = Counter()
     for _, command, _ in history:
-        ran.update(set(re.findall(r"([\w-]+\.(?:py|sh|ps1))\b", command)))
+        ran.update(set(re.findall(rf"([\w-]+\.(?:{'|'.join(end[1:] for end in sorted(SCRIPTS, reverse=True))}))\b", command)))
     folders: dict[str, dict] = {}
     for name in listed:
         path = ROOT / name
@@ -777,7 +808,7 @@ def script_families(history: list) -> list[str]:
         used = sorted((n for n in entry["loose"] if ran[n] >= 3), key=lambda n: -ran[n])
         if len(used) < 4:
             continue
-        advice = f"fold into {entry['cli'][0]}" if entry["cli"] else "no CLI here: propose one with a subcommand each"
+        advice = f"fold into {entry['cli'][0]}" if entry["cli"] else "no CLI seen here (only Python's argparse is recognised): look, then propose one"
         names = ", ".join(f"{n} ({ran[n]}x)" for n in used[:5])
         out.append((sum(ran[n] for n in used), f"- {folder}: {len(used)} scripts run by hand, {advice}. {names}"))
     return [line for _, line in sorted(out, reverse=True)[:8]]
@@ -997,7 +1028,8 @@ def findings(graph: dict) -> list[dict]:
     out += checks.unstated_rules(graph["lessons"], own)
     out += checks.similar_pairs(own)
     pages = [p for s in own.values() for p in (ROOT / s["file"]).parent.rglob("*.md") if not {".venv", "node_modules"} & set(p.parts)]
-    out += checks.orphan_scripts(own, [read(p) for p in [*pages, *(p for folder in DOC_DIRS for p in folder.rglob("*.md"))]])
+    out += kinds.findings(misplaced(own))
+    out += checks.orphan_scripts({n: s for n, s in own.items() if n not in BASE}, [read(p) for p in [*pages, *(p for folder in DOC_DIRS for p in folder.rglob("*.md"))]])
     if unrouted:
         # One line, not one per skill: on a repo with no rows yet that buried every real finding.
         more = f" and {len(unrouted) - 8} more" if len(unrouted) > 8 else ""
@@ -1008,9 +1040,30 @@ def findings(graph: dict) -> list[dict]:
     return [{"id": key, "text": finding, "verdict": verdicts.get(key, "")} for key, finding in zip(keys, out, strict=True)]
 
 
+def misplaced(skills: dict) -> list[dict]:
+    """Parts of this repo's skills and memories that nobody judged to be in the right place. The user's own notes under ~ are left alone."""
+    skills = {name: s for name, s in skills.items() if name not in BASE}  # not this repo's text to sort
+    files = [Path(s["file"]) for s in skills.values()]
+    files += [Path(rel(p)) for s in skills.values() for p in kinds.memory_files((ROOT / s["file"]).parent, ROOT)]
+    files += [Path(rel(p)) for top in (ROOT, *INNER.values()) for home in (".claude/memory", ".agents/memory")
+              for p in sorted((top / home).rglob("*.md"))]
+    files += [Path(name) for name in (tracked() if kinds.PLACES else []) if kinds.declared(name) and (ROOT / name).is_file()]
+    shown = dict.fromkeys(f.as_posix() for f in files)
+    return kinds.candidates([(f, read(ROOT / f)) for f in shown], shared.load(KINDS))
+
+
+def unread_skills() -> list[str]:
+    """Skill pages in places nobody told us of, by folder. Only named: many are copies made for another agent."""
+    known = {(folder / "SKILL.md").resolve() for folder in skill_dirs().values()}
+    roots = [base.resolve() for base in [*SKILL_ROOTS, *(top / p for top in INNER.values() for p in SETTINGS["skill_roots"])]]
+    pages = [p for p in ((ROOT / name) for name in tracked("SKILL.md", "*/SKILL.md")) if p.is_file() and p.resolve() not in known
+             and not any(p.resolve().is_relative_to(base) for base in roots)]
+    return [f"{folder} ({count})" for folder, count in Counter(rel(p.parent.parent) for p in pages).most_common()]
+
+
 def team_files() -> list[Path]:
     """What everybody on the repo shares through git and skillgraph itself writes."""
-    return [CONFIG, RULES, DECISIONS, DATA / "repeats.json", *kept("curated.json"), *kept("mistakes.md")]
+    return [CONFIG, RULES, DECISIONS, KINDS, DATA / "repeats.json", *kept("curated.json"), *kept("mistakes.md")]
 
 
 def torn() -> list[Path]:
@@ -1102,7 +1155,7 @@ def fresh(lines: list[str], session: str) -> list[str]:
         if not line.startswith(" "):  # an indented line belongs to the one above
             key = f"skill:{line.split()[1]}" if kind == "skill" else fingerprint(line)[:8]
             # Scripts and linked skills are about the skill named above them.
-            kept = key not in told and (named or kind not in {"run", "also"})
+            kept = key not in told and (named or kind not in {"script", "also"})
             named = named or (kept and kind == "skill")
             told.add(key)
         if kept:
@@ -1125,7 +1178,7 @@ def save_rules(kept: list[dict]) -> None:
 def add_rule(when: str, say: str, tools: list[str], waits: str = "") -> str:
     """A rule that reminds. With `waits` (what refusing would have cost) it also asks the user to let it refuse."""
     kept = rules()
-    name = "-".join(re.findall(r"[a-z0-9]+", say.lower())[:5]) or "rule"
+    name = "-".join(tokens(say)[:5]) or "rule"
     # The same check proposed again replaces itself; an approved one is left as it is.
     if waits and (same := next((r for r in kept if r.get("when") == when), None)):
         if not same.get("block"):
@@ -1170,7 +1223,7 @@ COMMANDS = ("help", "init", "scan", "dashboard", "dashboard-stop", "learn", "usa
 ENGINE = ["skills/skillgraph/SKILL.md",
           *(f"commands/skillgraph/{name}.md" for name in COMMANDS),
           "skills/skillgraph/.gitignore", "skills/skillgraph/.gitattributes", "skills/skillgraph/run.sh",
-          "skills/skillgraph/scripts/sg.py", "skills/skillgraph/scripts/shared.py",
+          "skills/skillgraph/scripts/sg.py", "skills/skillgraph/scripts/shared.py", "skills/skillgraph/scripts/kinds.py",
           "skills/skillgraph/scripts/router.py", "skills/skillgraph/scripts/graph.py",
           "skills/skillgraph/scripts/checks.py", "skills/skillgraph/scripts/approvals.py", "skills/skillgraph/scripts/person.py",
           "skills/skillgraph/scripts/launch.py", "skills/skillgraph/scripts/repos.py", "skills/skillgraph/scripts/scan.py", "skills/skillgraph/scripts/state.py", "skills/skillgraph/scripts/stop.py", "skills/skillgraph/scripts/usage.py",
@@ -1418,7 +1471,7 @@ def main() -> None:
         # Claude Code UserPromptSubmit: stdout joins the context. Silent unless the graph has something.
         sys.stdin.reconfigure(encoding="utf-8")
         event = json.load(sys.stdin)
-        prompt = event.get("prompt", "")
+        prompt = INJECTED.sub(" ", event.get("prompt", ""))  # a notice from the program is nothing the user asked
         if prompt.lstrip().startswith("/skillgraph"):
             import launch
             if asked := re.match(launch.ASKED, prompt):

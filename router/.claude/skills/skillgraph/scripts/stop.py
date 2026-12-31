@@ -61,7 +61,8 @@ def candidates(graph: dict, transcript: Path, memory: dict) -> list[tuple[str, s
     for total, shape in ripe:
         out.append((f"skill:{shape}", f"`{shape}` has been run {total} times over {len(memory['counts'][shape])} sessions and "
                     "no skill explains it. Add it to the skill that owns that work, or create one with: sg.py new <name> "
-                    f'"<what>" "<asked as>"{where(typed.get(shape, []))}. Keep it short: the command, when to use it, the trap.'))
+                    f'"<what>" "<asked as>"{where(typed.get(shape, []))}. Keep it short: the command, when to use it, the trap. '
+                    "What holds every time goes in the skill; what happened once goes in its memories/, with a link."))
     opened = {s for turn in history for s in turn["skills"]}
     for name in sorted(opened & set(graph["skills"])):
         size = len(graph["skills"][name]["body"])

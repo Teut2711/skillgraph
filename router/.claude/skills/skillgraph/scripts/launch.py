@@ -51,8 +51,8 @@ WHOLE = ("help", "init", "scan", "dashboard", "usage", "tools", "approve", "reje
 PLACED = ("doctor", "architect")                        # take a repo or a skill
 VERBS = (*WHOLE, *PLACED, "learn")
 MEANT = {"tokens": "usage", "skill-doctor": "doctor", "skill-architect": "architect", "architecture": "architect",
-         "slim": "architect", "size": "architect", "tool-smith": "tools", "tool": "tools", "remember": "learn", "block": "approve", "unblock": "reject", "persona": "me", "setup": "init", "config": "init"}
-STEPS = ("report", "dupes", "concerns", "purge", "split")  # words of the architect's own
+         "slim": "architect", "size": "architect", "memory": "architect", "memories": "architect", "kinds": "architect", "tool-smith": "tools", "tool": "tools", "remember": "learn", "block": "approve", "unblock": "reject", "persona": "me", "setup": "init", "config": "init"}
+STEPS = ("report", "dupes", "layout", "kinds", "purge", "split")  # words of the architect's own
 SOURCE = "skillgraph-py[web] @ git+https://github.com/Teut2711/skillgraph"
 PORTS = range(8765, 8775)
 STATE = sg.DATA / "dashboard.json"

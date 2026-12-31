@@ -52,6 +52,7 @@ for file in \
     .claude/skills/skillgraph/.gitattributes \
     .claude/skills/skillgraph/run.sh \
     .claude/skills/skillgraph/scripts/shared.py \
+    .claude/skills/skillgraph/scripts/kinds.py \
     .claude/skills/skillgraph/scripts/sg.py \
     .claude/skills/skillgraph/scripts/router.py \
     .claude/skills/skillgraph/scripts/graph.py \

@@ -183,6 +183,17 @@ skill for work repeated across sessions that no skill explains, or slim an overs
 refreshes the token report daily and warns you once when a session's context grows heavy. Rewards
 from each session (which skill was really used) tune later routing.
 
+**Skills and memories are kept apart.** A skill says what to do and holds every time; a memory says what happened or how things
+stood on a day, and lives in `<skill>/memories/`, linked from the skill. Agents, cheaper models above all, mix the two up. No
+script can know how your project does it, so the agent looks first (`/skillgraph architect layout`) and notes your places under
+`memory_files` in `config.json`. Patterns, with no model, then only choose what to read first; `/skillgraph architect kinds` has
+the agent judge; what nobody judged is counted, never passed off as fine; verdicts are kept in `kinds.json` until the text changes, so nothing is read twice. Text moves only after you agree.
+
+**What it cannot know by itself.** Requests match in any script, but only through words the skill also uses: a question in one
+language does not find a skill written in another unless you add example requests in both. Corrections are noticed by pattern in
+English and some Hindi. Scripts are listed for common languages, subcommands are recognised in Python only, and whether a script
+changes things is guessed from English words. Skills in a folder that is not in `skill_roots` are named by the scan, not read.
+
 Skills are found in nested folders too; a short pointer page is followed to the page it names. Installing never
 overwrites a repo's own skill of the same name. `doctor` also flags skills a runtime would silently skip, broken
 pointers and scripts that do not parse.

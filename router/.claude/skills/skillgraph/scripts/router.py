@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from collections import Counter
 
 FILLER = frozenset("""a an and are as at be been but by can could did do does for from get give has have how i if in
@@ -18,7 +19,11 @@ dont doesnt didnt cant isnt arent wasnt each else even ever every few fine first
 him his hmm ill im into ive last later lets like little lot lots many maybe more most much never nice no nope nothing oh
 ok okay old once only other others over own please quite rather really rest right said same saw seem seems she since
 something soon still such sure than thanks thats through too under until up upon very wanna wants way well went were
-while without wrong yeah yes yet actually basically believe big bit guess pretty simple simply""".split())
+while without wrong yeah yes yet actually basically believe big bit guess pretty simple simply
+de del la las los el en que por para una uno con como esta este du le les une dans pour avec est sont da do dos das em um uma
+der das und ist ein eine fur mit nicht di che il
+के का की को में से है हैं और यह पर कृपया и в на не что это как для с по
+""".split())  # little words, accents off; in a language not listed here they count as if they said something
 # How much one occurrence counts, by where it appears. Example requests are the closest thing to what a user types.
 WEIGHTS = {"examples": 5.0, "name": 3.0, "description": 2.0, "headings": 1.0, "scripts": 0.5, "body": 0.08}
 SATURATION = 1.4    # BM25 k1: how quickly repeats of a word stop counting
@@ -40,8 +45,33 @@ def root(word: str) -> str:
     return word
 
 
+def plain(found: re.Match) -> str:
+    """A vowel sign is part of its word, a joiner is nothing, any other sign parts two words."""
+    kind = unicodedata.category(found[0])
+    return found[0] if kind[0] == "M" else "" if kind == "Cf" else " "
+
+
+def tokens(text: str) -> list[str]:
+    """The words of a text in any script, accents off: people leave them out when they type."""
+    if not text.isascii():
+        text = re.sub("[\u0300-\u036f]", "", unicodedata.normalize("NFKD", text))
+        text = re.sub(r"[^\x00-\x7f\w\s]", plain, unicodedata.normalize("NFC", text).casefold())
+    return [w for w in re.split(r"[\x00-\x2f\x3a-\x40\x5b-\x60\x7b-\x7f\s]+", text.lower()) if w]
+
+
+# Thai to Khmer, kana, Chinese characters: written with no space between words, so every two neighbours count as one.
+UNSPACED = re.compile("([\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]+)")
+
+
 def words(text: str) -> Counter:
-    return Counter(root(w) for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 1 and w not in FILLER)
+    out: Counter = Counter()
+    for token in tokens(text):
+        for part in [token] if token.isascii() else UNSPACED.split(token):
+            if UNSPACED.match(part):
+                out.update(a + b for a, b in zip(part, part[1:]))
+            elif len(part) > 1 and part not in FILLER:
+                out[root(part)] += 1
+    return out
 
 
 def fields(name: str, skill: dict) -> dict[str, str]:

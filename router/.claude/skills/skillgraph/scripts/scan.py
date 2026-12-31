@@ -9,6 +9,7 @@ import time
 
 import sg
 import shared
+from state import own
 
 LAST = sg.DATA / "scan.json"
 MISTAKES = "# Mistakes not to repeat in this repo\n\nWritten by skillgraph, run from the main folder.\n\n"
@@ -50,6 +51,8 @@ def init() -> str:
             "skill_roots": sg.DEFAULTS["skill_roots"], "doc_dirs": sg.DEFAULTS["doc_dirs"],
             "// problem_tables": "markdown files of yours that list open problems, and lessons",
             "problem_tables": [], "lesson_files": [],
+            "// memory_files": "where this repo keeps memories, if not in memories/ or memory.md; the agent finds out: /skillgraph architect layout",
+            "memory_files": [],
             "// repos": "found inside this one: false leaves a repo alone",
             "repos": found,
             "// dashboard": "its packages are fetched only when it is opened; false turns it off",
@@ -138,6 +141,18 @@ def scan(wait: bool = True) -> str:
     else:
         title = "First scan. The next one shows what changed." + ("" if wait else " Past sessions are being read in the background.")
         found = [f"problem: {text}" for text in new["problems"].values()][:SHOWN]
+    mixed = sg.misplaced(own(graph))
+    if any(row["sure"] for row in mixed):
+        likely, maybe = (sum(row["sure"] in sure for row in mixed) for sure in ((2, 3), (1,)))
+        found.append(f"skill and memory mixed up: {likely} likely, {maybe} maybe. "
+                     "The agent looks how this repo keeps them, then judges: /skillgraph architect kinds")
+    if elsewhere := sg.unread_skills():
+        found.append(f"skills in folders that are not read: {some(elsewhere)}. If they are not copies, add the folder to "
+                     f"skill_roots in {sg.rel(sg.CONFIG)}")
+    if shared.git(sg.ROOT, "check-ignore", str(sg.KINDS)):
+        found.append("git ignores .claude/skills/skillgraph here: what is learned stays on this machine and reaches nobody else")
+    if not sg.TRANSCRIPTS.is_dir():
+        found.append(f"no past sessions at {sg.TRANSCRIPTS}: nothing could be learned from them")
     if made:
         found.insert(0, f"set up skillgraph in: {some(made)} (new files under .claude/skills/skillgraph; commit them in that repo)")
     return "\n".join([sg.project(), "", title, *(f"  {line}" for line in found), "",
