@@ -219,13 +219,13 @@ def trends(days: list[dict]):
     if len(days) < 2:
         return html.p({"class_name": "dim"}, "Trends start after two days of use.")
     figures = []
-    for title, hint, kind, unit, value, note in TRENDS:
+    for title, hint, kind, unit, value, remark in TRENDS:
         data = {
             "kind": kind,
             "unit": unit,
             "days": [d["day"] for d in days],
             "values": [value(d) for d in days],
-            "notes": [note(d) for d in days],
+            "notes": [remark(d) for d in days],
         }
         figures.append(
             html.figure(
@@ -263,7 +263,7 @@ def overview(state: dict, go):
         html.h2("What it knows"),
         table([("Page", "fit"), ("Now", "")], rows, ""),
         html.h2("Latest"),
-        history(state, state["history"][:8]),
+        history(state["history"][:8]),
     )
 
 
@@ -613,7 +613,7 @@ def tokens(state: dict):
     return html.div(*out)
 
 
-def history(state: dict, rows: list[dict]):
+def history(rows: list[dict]):
     names = {
         "mistake": "mistake recorded",
         "skill": "skill added",
@@ -662,7 +662,7 @@ def page_body(state: dict, page: str, wanted: str, ui: Ui, go):
         return draw(state, wanted, ui)
     if page == "Rewards":
         return rewards(state, wanted)
-    return tokens(state) if page == "Tokens" else history(state, matching(state["history"], wanted))
+    return tokens(state) if page == "Tokens" else history(matching(state["history"], wanted))
 
 
 FAILURES = (OSError, RuntimeError, ValueError, subprocess.SubprocessError)
@@ -670,6 +670,8 @@ FAILURES = (OSError, RuntimeError, ValueError, subprocess.SubprocessError)
 
 @component
 def Dashboard(repo: str):
+    # Its handlers close over the state above them, so they stay in one function.
+    # pylint: disable=too-many-locals,too-many-statements
     state, set_state = hooks.use_state(None)
     error, set_error = hooks.use_state("")
     page, set_page = hooks.use_state("Overview")

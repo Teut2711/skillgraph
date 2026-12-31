@@ -171,6 +171,28 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
     return 0
 
 
+def add_servers(sub) -> None:
+    p = sub.add_parser("serve", help="launch the FastAPI + ReactPy UI")
+    p.add_argument("root", nargs="?", default=".")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--scan", action="store_true", help="rebuild the graph before serving")
+    p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser("up", help="scan then serve (one-shot)")
+    p.add_argument("root", nargs="?", default=".")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8000)
+    p.set_defaults(func=cmd_up)
+
+    p = sub.add_parser("dashboard", help="mistakes, skills, rewards and comments of a repo that has the agent router")
+    p.add_argument("repo", nargs="?", help="default: the project you are in")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--open", action="store_true", help="open the browser once it is serving")
+    p.set_defaults(func=cmd_dashboard)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="skillgraph", description="Knowledge compiler for skill repos")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -213,26 +235,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--limit", type=int, default=5)
     p.set_defaults(func=cmd_context)
 
-    p = sub.add_parser("serve", help="launch the FastAPI + ReactPy UI")
-    p.add_argument("root", nargs="?", default=".")
-    p.add_argument("--host", default="127.0.0.1")
-    p.add_argument("--port", type=int, default=8000)
-    p.add_argument("--scan", action="store_true", help="rebuild the graph before serving")
-    p.set_defaults(func=cmd_serve)
-
-    p = sub.add_parser("up", help="scan then serve (one-shot)")
-    p.add_argument("root", nargs="?", default=".")
-    p.add_argument("--host", default="127.0.0.1")
-    p.add_argument("--port", type=int, default=8000)
-    p.set_defaults(func=cmd_up)
-
-    p = sub.add_parser("dashboard", help="mistakes, skills, rewards and comments of a repo that has the agent router")
-    p.add_argument("repo", nargs="?", help="default: the project you are in")
-    p.add_argument("--host", default="127.0.0.1")
-    p.add_argument("--port", type=int, default=8000)
-    p.add_argument("--open", action="store_true", help="open the browser once it is serving")
-    p.set_defaults(func=cmd_dashboard)
-
+    add_servers(sub)
     args = parser.parse_args(argv)
     return args.func(args)
 
