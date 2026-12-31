@@ -47,8 +47,8 @@ The first command only copies the six skills; the second adds the hooks, without
 rules. This way needs Python 3.12 or newer, or `uv`, already there, and leaves out the `/` menu entries (typing
 `/skillgraph help` works) and the opencode plugin. After either way: `/skillgraph init`, edit the config, `/skillgraph scan`.
 
-It then reads the `.claude` folder, the Claude Code sessions and the scripts of the repo it was run in, and reports
-what it found. Nothing to configure. This copies the engine and adds four hooks to `.claude/settings.json` (Claude Code): `SessionStart` for your
+The scan reads the `.claude` folder, the Claude Code sessions and the scripts of the repo, and reports what it found;
+nothing is read before it. Installing copies the engine and adds hooks on four events to `.claude/settings.json` (Claude Code): `SessionStart` for your
 comments, `UserPromptSubmit` for the brief, `Stop` for learning and the token report, `SessionEnd` for the review. They read that repo's Claude Code transcripts and memory on your machine;
 what they learn stays there, gitignored. opencode gets a
 `skillgraph_brief` tool. Run it again to update; your own rows, mistakes and settings are kept.
