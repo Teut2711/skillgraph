@@ -44,11 +44,14 @@ import shutil
 import subprocess
 import sys
 from collections import Counter
+from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
 
 import checks
 import kinds
+import manifest
 import repos
 import shared
 from graph import activate, edges
@@ -292,14 +295,51 @@ def outcomes() -> list[dict]:
     return out
 
 
-def inputs(folders: dict[str, Path]) -> list[Path]:
-    files = [CONFIG, LOG, FIXES, ROOT / ".gitmodules", *kept("curated.json"), *kept("mistakes.md"), *problem_files(), *lesson_files()]
+SOURCES: list[Callable[[dict[str, Path]], Iterable[Path]]] = []
+
+
+def source(find: Callable[[dict[str, Path]], Iterable[Path]]) -> Callable[[dict[str, Path]], Iterable[Path]]:
+    """Marks a function that names files the graph is made from, given the skill folders. The graph then follows them:
+    a new kind of source is a new function with this mark, and nothing that is here already changes.
+
+    Not the repo's own code, which the map only counts: listing it costs more than all the rest, so it is renewed with each build.
+    """
+    SOURCES.append(find)
+    return find
+
+
+@source
+def settings_files(_: dict[str, Path]) -> list[Path]:
+    return [CONFIG, ROOT / ".gitmodules", *kept("curated.json")]
+
+
+@source
+def learned_files(_: dict[str, Path]) -> list[Path]:
+    return [LOG, FIXES, *kept("mistakes.md"), *problem_files(), *lesson_files()]
+
+
+@source
+def skill_files(folders: dict[str, Path]) -> list[Path]:
+    out = []
     for folder in folders.values():
-        files += [folder / "SKILL.md", *folder.glob("scripts/*"), *kinds.memory_files(folder, ROOT),
-                  *folder.glob("reference/*.md")]
-    for folder in DOC_DIRS:
-        files += (f for f in folder.rglob("*.md") if f.parent.name != "skillgraph")
-    return [f for f in files if f.is_file()]
+        inside = manifest.walk(folder, "SKILL.md")
+        out += [folder / "SKILL.md", *folder.glob("reference/*.md"), *scripts_of(folder, inside), *kinds.memory_files(folder, ROOT, inside)]
+    return out
+
+
+@source
+def doc_files(_: dict[str, Path]) -> list[Path]:
+    return [f for folder in DOC_DIRS for f in folder.rglob("*.md") if f.parent.name != "skillgraph"]
+
+
+@source
+def engine_files(_: dict[str, Path]) -> list[Path]:
+    """Another version of this program may read the same files differently."""
+    return list(HERE.glob("*.py"))
+
+
+def inputs(folders: dict[str, Path]) -> list[Path]:
+    return [f for f in dict.fromkeys(f for find in SOURCES for f in find(folders)) if f.is_file()]
 
 
 def curation() -> dict:
@@ -330,10 +370,13 @@ def walked(patterns: tuple[str, ...]) -> list[str]:
 def tracked(*patterns: str) -> list[str]:
     """Files of the main folder and of every submodule, as paths from the main folder."""
     out = []
-    if not shared.git(ROOT, "rev-parse", "--git-dir"):
+    tops = {"": ROOT, **OWN_GIT}
+    with ThreadPoolExecutor(8) as pool:  # each waits for its own git
+        answers = list(pool.map(lambda top: shared.git(top, "-c", "core.quotePath=off", "ls-files", "-co", "--exclude-standard",
+                                                       *patterns), tops.values()))
+    if not any(answers) and not shared.git(ROOT, "rev-parse", "--git-dir"):
         return walked(patterns)
-    for repo, folder in {"": ROOT, **OWN_GIT}.items():
-        listed = shared.git(folder, "-c", "core.quotePath=off", "ls-files", "-co", "--exclude-standard", *patterns)
+    for repo, listed in zip(tops, answers):
         out += [f"{repo}/{name}" if repo else name for name in listed.splitlines() if name.rstrip("/") not in OWN_GIT]
     return out
 
@@ -399,14 +442,13 @@ def doctor_notes(graph: dict) -> str:
     return text
 
 
-def owner(file: Path, top: Path) -> Path:
-    """The nearest folder above `file` that is a skill."""
-    return next((p for p in file.parents if p == top or (p / "SKILL.md").is_file()), top)
-
-
 def is_script(file: Path, folder: Path) -> bool:
     """Something to run. Other languages only where scripts are kept: elsewhere in a skill they are templates and samples."""
     return file.suffix in {".py", ".ps1", ".sh"} or (file.suffix in SCRIPTS and bool({"scripts", "bin"} & set(file.relative_to(folder).parts[:-1])))
+
+
+def scripts_of(folder: Path, files: list[Path]) -> list[Path]:
+    return [f for f in files if is_script(f, folder) and not SKIPPED_DIRS.intersection(f.relative_to(folder).parts)]
 
 
 def purpose(script: Path) -> str:
@@ -424,24 +466,32 @@ def index(skills: dict, before: dict) -> None:
         skill["bag"] = old["bag"] if old.get("of") == skill["of"] and "bag" in old else weigh(name, skill)
 
 
+def keep(graph: dict) -> None:
+    temp = GRAPH.with_suffix(f".{os.getpid()}.tmp")
+    temp.write_text(json.dumps(graph, ensure_ascii=False), encoding="utf-8")
+    os.replace(temp, GRAPH)
+
+
 def build() -> dict:
     try:
         before = json.loads(read(GRAPH)) if GRAPH.is_file() else {}
     except ValueError:
         before = {}
+    folders = skill_dirs()
+    made_from = manifest.take(inputs(folders), before.get("made_from"))
     curated = curation()
     skills, tasks = {}, []
-    for name, folder in skill_dirs().items():
+    for name, folder in folders.items():
         text = read(folder / "SKILL.md")
         rows = curated["tasks"].get(name, [])
-        scripts = [{"path": rel(p), "purpose": purpose(p)} for p in sorted(folder.rglob("*"))
-                   if is_script(p, folder) and not SKIPPED_DIRS.intersection(p.relative_to(folder).parts) and owner(p, folder) == folder]
+        inside = manifest.walk(folder, "SKILL.md")
+        scripts = [{"path": rel(p), "purpose": purpose(p)} for p in scripts_of(folder, inside)]
         skills[name] = {"file": rel(folder / "SKILL.md"), "repo": home_of(rel(folder / "SKILL.md")), "description": description(text),
                         "sections": headings(text), "body": text, "scripts": scripts, "tasks": rows,
                         "pages": [{"file": rel(p), "text": f"{p.stem.replace('-', ' ')} {read(p)}"}
                                   for p in sorted((folder / "reference").glob("*.md"))],
                         "notes": [{"file": rel(p), "text": f"{p.stem.replace('-', ' ')} {read(p)[:400]}"}
-                                  for p in kinds.memory_files(folder, ROOT)]}
+                                  for p in kinds.memory_files(folder, ROOT, inside)]}
         tasks += [{"task": row, "skill": name} for row in rows]
     docs = []
     for folder in DOC_DIRS:
@@ -456,23 +506,27 @@ def build() -> dict:
     # A folder is a place to point at too, so a repo with no docs or skills still gets an answer.
     docs += [{"file": f"{a['folder']}/", "text": f"{a['folder']} {a['facts']}"} for a in areas if a["folder"] != "."]
     graph = {"map": areas, "skills": skills, "tasks": tasks, "docs": docs, "lessons": lessons(), "outcomes": outcomes(),
-             "edges": edges(skills), "clis": clis}
-    temp = GRAPH.with_suffix(f".{os.getpid()}.tmp")
-    temp.write_text(json.dumps(graph, ensure_ascii=False), encoding="utf-8")
-    os.replace(temp, GRAPH)
+             "edges": edges(skills), "clis": clis, "made_from": made_from}
+    keep(graph)
     if not DOCTOR.is_file():
         doctor_notes(graph)
     return graph
 
 
 def load() -> dict:
-    # Strictly older: Linux may give a file written right after the graph the very same timestamp.
-    folders = skill_dirs()
-    if GRAPH.is_file() and max(f.stat().st_mtime for f in [*inputs(folders), Path(__file__)]) < GRAPH.stat().st_mtime:
+    """The graph, made again only when a file it is made from is new, gone or different."""
+    try:
         graph = json.loads(read(GRAPH))
-        if graph["skills"].keys() == folders.keys():  # a removed skill leaves no newer file behind
-            return graph
-    return build()
+    except (OSError, ValueError):
+        return build()
+    old = graph.get("made_from", {})
+    now = manifest.take(inputs(skill_dirs()), old)
+    if not manifest.same(old, now):
+        return build()
+    if any(old["files"][name] != row for name, row in now["files"].items()):  # touched only: do not read them next time
+        graph["made_from"] = now
+        keep(graph)
+    return graph
 
 
 def idf_rank(query: str, items: list[dict], key: str, need: int = 2) -> list[tuple[float, dict]]:
@@ -1223,7 +1277,7 @@ COMMANDS = ("help", "init", "scan", "dashboard", "dashboard-stop", "learn", "usa
 ENGINE = ["skills/skillgraph/SKILL.md",
           *(f"commands/skillgraph/{name}.md" for name in COMMANDS),
           "skills/skillgraph/.gitignore", "skills/skillgraph/.gitattributes", "skills/skillgraph/run.sh",
-          "skills/skillgraph/scripts/sg.py", "skills/skillgraph/scripts/shared.py", "skills/skillgraph/scripts/kinds.py",
+          "skills/skillgraph/scripts/sg.py", "skills/skillgraph/scripts/shared.py", "skills/skillgraph/scripts/kinds.py", "skills/skillgraph/scripts/manifest.py",
           "skills/skillgraph/scripts/router.py", "skills/skillgraph/scripts/graph.py",
           "skills/skillgraph/scripts/checks.py", "skills/skillgraph/scripts/approvals.py", "skills/skillgraph/scripts/person.py",
           "skills/skillgraph/scripts/launch.py", "skills/skillgraph/scripts/repos.py", "skills/skillgraph/scripts/scan.py", "skills/skillgraph/scripts/state.py", "skills/skillgraph/scripts/stop.py", "skills/skillgraph/scripts/usage.py",

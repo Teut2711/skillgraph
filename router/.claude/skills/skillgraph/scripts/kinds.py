@@ -9,10 +9,10 @@ until the text changes, so nothing is read twice.
 from __future__ import annotations
 
 import hashlib
-import os
 import re
 from pathlib import Path, PurePath
 
+import manifest
 import shared
 
 DAY = r"20\d\d-\d\d-\d\d"
@@ -140,19 +140,11 @@ def skill_in_memory(title: str, text: str) -> int:
     return int(told >= 3)
 
 
-def memory_files(folder: Path, root: Path | None = None) -> list[Path]:
+def memory_files(folder: Path, root: Path | None = None, files: list[Path] | None = None) -> list[Path]:
     """What a skill remembers: memories/ at any depth, memory.md and the like. A skill inside this one keeps its own."""
-    out = []
-    for top, inner, names in os.walk(folder):
-        here = Path(top)
-        if here != folder and "SKILL.md" in names:
-            inner.clear()
-            continue
-        inner[:] = sorted(d for d in inner if d not in {".venv", "node_modules", "__pycache__", ".git"})
-        out += [here / n for n in sorted(names) if n.endswith(".md") and n != "README.md"
-                and (is_memory((here / n).relative_to(folder).as_posix())
-                     or (root and (here / n).is_relative_to(root) and declared((here / n).relative_to(root).as_posix())))]
-    return out
+    return [f for f in (manifest.walk(folder, "SKILL.md") if files is None else files)
+            if f.suffix == ".md" and f.name != "README.md" and (is_memory(f.relative_to(folder).as_posix())
+            or (root and f.is_relative_to(root) and declared(f.relative_to(root).as_posix())))]
 
 
 def stamp(text: str) -> str:
