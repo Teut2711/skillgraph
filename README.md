@@ -36,6 +36,17 @@ and the hooks. Your repo's own environment is not touched. From your repo root:
 curl -fsSL https://raw.githubusercontent.com/Teut2711/skillgraph/master/router/install.sh | bash
 ```
 
+Or with [`npx skills`](https://github.com/vercel-labs/skills), from your repo root (on Windows in Git Bash):
+
+```bash
+npx skills add Teut2711/skillgraph --skill '*' --agent claude-code --copy -y
+sh .claude/skills/skillgraph/run.sh skillgraph/scripts/sg.py install .
+```
+
+The first command only copies the six skills; the second adds the hooks, without which there are no briefs, learning or
+rules. This way needs Python 3.12 or newer, or `uv`, already there, and leaves out the `/` menu entries (typing
+`/skillgraph help` works) and the opencode plugin. After either way: `/skillgraph init`, edit the config, `/skillgraph scan`.
+
 It then reads the `.claude` folder, the Claude Code sessions and the scripts of the repo it was run in, and reports
 what it found. Nothing to configure. This copies the engine and adds four hooks to `.claude/settings.json` (Claude Code): `SessionStart` for your
 comments, `UserPromptSubmit` for the brief, `Stop` for learning and the token report, `SessionEnd` for the review. They read that repo's Claude Code transcripts and memory on your machine;
