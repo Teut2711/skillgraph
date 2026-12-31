@@ -1,10 +1,13 @@
 """Several people on one repo: real clones, merges and conflicts."""
 
+import functools
+import http.server
 import json
 import os
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -199,3 +202,37 @@ def test_git_is_found_when_it_is_not_on_path(tmp_path: Path) -> None:
     run = [sys.executable, "-c", code]
     done = subprocess.run(run, cwd=ENGINE.parent, env=env, capture_output=True, encoding="utf-8")
     assert done.stdout.strip() == str(tmp_path / "Programs" / "Git" / "cmd" / "git.exe")
+
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *_: object) -> None:
+        """Nothing: a request per file would bury the test's own output."""
+
+
+@pytest.mark.skipif(os.name != "nt" or not shutil.which("uv"), reason="Windows with uv")
+@pytest.mark.parametrize("shell", ["powershell", "pwsh"])
+def test_powershell_installs_the_same_files(repo: Path, tmp_path_factory: pytest.TempPathFactory, shell: str) -> None:  # noqa: F811
+    if not shutil.which(shell):
+        pytest.skip(f"no {shell}")
+    target = tmp_path_factory.mktemp("power") / "a repo"
+    target.mkdir()
+    serve = functools.partial(Quiet, directory=str(ENGINE.parents[4]))
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), serve) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        run = [shell, "-NoProfile", "-Command", f"irm {base}/install.ps1 | iex; 'session goes on'"]
+        env = os.environ | {"SKILLGRAPH_URL": base}
+        done = subprocess.run(run, cwd=target, env=env, capture_output=True, encoding="utf-8", errors="replace")
+        server.shutdown()
+    assert done.returncode == 0 and "session goes on" in done.stdout, done.stderr
+
+    def files(top: Path) -> dict[str, bytes]:
+        found = [p for d in (".claude", ".opencode") for p in (top / d).rglob("*") if p.is_file()]
+        ours = [p for p in found if ".venv" not in p.parts and "__pycache__" not in p.parts]
+        return {p.relative_to(top).as_posix(): p.read_bytes() for p in ours}
+
+    # The fixture's repo has skills of its own, one of which the installer leaves alone.
+    want = {name: data for name, data in files(repo).items() if "billing" not in name and "skill-doctor" not in name}
+    got = files(target)
+    assert {name: got.get(name) for name in want} == want
+    assert ".claude/skills/skill-doctor/SKILL.md" in got

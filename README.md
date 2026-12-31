@@ -36,6 +36,12 @@ and the hooks. Your repo's own environment is not touched. From your repo root:
 curl -fsSL https://raw.githubusercontent.com/Teut2711/skillgraph/master/router/install.sh | bash
 ```
 
+On Windows, the same from PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/Teut2711/skillgraph/master/router/install.ps1 | iex
+```
+
 Or with [`npx skills`](https://github.com/vercel-labs/skills), from your repo root (on Windows in Git Bash):
 
 ```bash
