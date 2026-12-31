@@ -40,6 +40,8 @@ size. In Claude Code a wrong command or repo name is answered with the one to ty
 2. **After a correction**: `$SG learn "<what went wrong>" "<rule>" --skill <right skill>`. Later briefs show it.
    If it answers that an earlier one looks the same, and it is: `$SG again <id>` (see "Repeats").
 3. **Route feedback**: `$SG reward "<task words>" <skill> 1` (worked) or `-1` (detour). Counts half as much after two months.
+   Hits (named and used within three requests), misses (named, not used) and skills opened without being named are recorded
+   by themselves at every stop; `$SG eval` prints the totals. Misses lower a skill's rank, they never silence it.
 4. **Tools**: `$SG tools` lists commands typed again and again and problems that recur. Pick one, then
    `$SG new <name> "<what>" "<asked as>"`, write the script, run it, and add a test prompt to `curated.json`.
    Extend an existing tool before making a new one.

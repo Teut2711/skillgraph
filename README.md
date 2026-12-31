@@ -75,7 +75,7 @@ flowchart LR
 | `again <id> --when "<regex>"` | it happened again: proposes a rule that refuses the call, once you type `/skillgraph approve` |
 | `user means "<words>" "<meaning>"`, `user mixup ...` | what you mean by your words, what you mixed up; this machine only, `/skillgraph me` shows it |
 | `reward "<task words>" <skill> 1` | that route worked (`-1`: detour); counts half as much after two months |
-| `review --all` | finds wrong turns in past sessions: rewards the skill actually used, learns command fixes, lists your pushback (also runs at session end) |
+| `review --all` | finds wrong turns in past sessions: records which skills the brief named were used (hit) or not (miss), learns command fixes, lists your pushback (hits and misses also at every stop, the rest at session end) |
 | `tools` | studies local agent transcripts: scripts that want a CLI, failing and retyped commands, trend |
 | `new <name> "<what>" "<asked as>"` | scaffolds a project tool |
 | `resolve` | finishes a git merge conflict in skillgraph's own files |

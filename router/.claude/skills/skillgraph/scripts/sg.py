@@ -43,6 +43,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from collections import Counter
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
@@ -84,9 +85,12 @@ SEEN = DATA / "seen.json"
 DECISIONS = DATA / "decisions.json"
 HISTORY = DATA / "history.jsonl"
 KINDS = DATA / "kinds.json"  # what was judged a skill or a memory; in git, so a team reads each text once
+IDLE = 3600  # seconds without a new line, after which a session counts as over
 BASE = {"skillgraph", "skill-doctor", "skill-architect", "tool-smith", "hook-plugin", "review-comments"}
 ROW_SHARE, EARNED = 0.4, 1.0  # scored on 300 real prompts: right names 22% -> 67%, silent when none fits 52% -> 95%
-SUGGESTED = 0.5  # reward for opening a skill the brief had named
+SUGGESTED = 0.5  # reward for opening a skill the brief had named; also what a miss takes away
+WAIT = 2         # requests after the brief in which the skill it named may still be opened
+RESULTS = {"hit": SUGGESTED, "miss": -SUGGESTED, "found": 1}  # found: opened though the brief did not name it
 # A script whose path or first lines name a change is shown with a warning, not as something to just run.
 MUTATES = re.compile(r"(?<![a-z])(delete|truncate|drop|destroy|wipe|remove|overwrite|reset|restart|rollout|deploy|release|publish|send|apply|push|kill|purge|migrate|backfill)(?:e?s)?(?![a-z])", re.I)
 DEFAULTS = {"skill_roots": [".claude/skills", ".agents/skills", "~/.claude/skills"],
@@ -772,9 +776,10 @@ def scaffold(name: str, what: str, asked: str, repo: str = "") -> str:
     return f"created {rel(script)} and {rel(folder / 'SKILL.md')}"
 
 
-def record(task: str, skill: str, score: int, key: str = "") -> None:
+def record(task: str, skill: str, score: float, key: str = "", result: str = "", day: str = "") -> None:
     """One route outcome; the router reads these back with a two-month half-life."""
-    row = {"date": date.today().isoformat(), "task": task, "skill": skill, "score": score} | ({"id": key} if key else {})
+    row = {"date": day or date.today().isoformat(), "task": task, "skill": skill, "score": score}
+    row |= ({"id": key} if key else {}) | ({"result": result} if result else {})
     with LOG.open("a", encoding="utf-8") as log:
         log.write(json.dumps(row, ensure_ascii=False) + "\n")
 
@@ -889,12 +894,43 @@ PUSHBACK = re.compile(r"^(?:hey,? )?(no\b|nope\b|nahi+n?\b|galat\b|mat karo\b|no
 INJECTED = re.compile(r"<(system-reminder|task-notification|agent-message|(?:local-)?command-\w+)\b.*?</\1[^>]*>", re.S)
 
 
+def briefed(row: dict) -> tuple[list[str], int]:
+    """The skills a brief put into the context, and its size, from one transcript row."""
+    held = row.get("attachment") or {}
+    if held.get("type") not in {"hook_success", "hook_additional_context"}:
+        return [], 0
+    text = held.get("content") or held.get("stdout") or ""
+    text = "\n".join(map(str, text)) if isinstance(text, list) else str(text)
+    return (re.findall(r"^skill ([\w:-]+)", text, re.M), len(text)) if text.startswith("skillgraph (") else ([], 0)
+
+
+IN_SKILL = re.compile(r"skills[/\\]+([\w-]+)[/\\]")
+READS = re.compile(r"\b(?:cat|head|tail|less|sed -n|Get-Content|gc|type)\b[^|;&\n]*?skills[/\\]+([\w-]+)[/\\]+SKILL\.md", re.I)
+
+
+def opened_by(part: dict) -> tuple[list[str], set[str]]:
+    """(skills this tool call opened to read, every skill whose folder it touched). A shell can open one as well."""
+    given = part.get("input", {})
+    places = " ".join(str(given.get(key, "")) for key in ("file_path", "path", "command"))
+    found = [str(given.get("skill", "")).split(":")[-1]] if part.get("name") == "Skill" else []
+    if part.get("name") == "Read":
+        found += re.findall(r"skills[/\\]+([\w-]+)[/\\]+SKILL\.md", str(given.get("file_path", "")))
+    found += READS.findall(str(given.get("command", "")))
+    found = [name for name in found if name]
+    return found, {*found, *IN_SKILL.findall(places)}
+
+
 def turns(file: Path) -> list[dict]:
-    """One entry per user message: what they said, what the agent did about it."""
+    """One entry per user message: what they said, which skills the brief named, what the agent did about it."""
     out: list[dict] = []
     calls: dict[str, dict] = {}
     for line in file.open(encoding="utf-8", errors="replace"):
-        row = json.loads(line)
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue  # the last line of a session still being written
+        if out:
+            out[-1]["named"] += [name for name in briefed(row)[0] if name not in out[-1]["named"]]
         queued = row.get("attachment") or {}
         if out and queued.get("type") == "queued_command" and (queued.get("origin") or {}).get("kind") == "human":
             # Kept inside the running turn: a new turn would renumber the ones rewards are keyed by.
@@ -907,17 +943,15 @@ def turns(file: Path) -> list[dict]:
         said = " ".join(p.get("text", "") for p in parts if p.get("type") == "text")
         said = " ".join(INJECTED.sub(" ", said).split())
         if row.get("type") == "user" and said and not said.startswith(("Base directory", "[", "This session is being")):
-            out.append({"said": said[:400], "skills": [], "calls": [], "at": row.get("timestamp", "")})
+            out.append({"said": said[:400], "skills": [], "named": [], "touched": set(), "calls": [], "at": row.get("timestamp", "")})
         for part in parts:
             if not out:
                 break
             if part.get("type") == "tool_use":
                 given = part.get("input", {})
-                opened = given.get("skill", "") if part.get("name") == "Skill" else ""
-                found = re.search(r"skills[/\\]([\w-]+)[/\\]SKILL\.md", str(given.get("file_path", "")))
-                opened = found.group(1) if found else opened.split(":")[-1]
-                if opened:
-                    out[-1]["skills"].append(opened)
+                opened, touched = opened_by(part)
+                out[-1]["skills"] += opened
+                out[-1]["touched"] |= touched
                 if part.get("name") in {"Bash", "PowerShell"}:
                     calls[part["id"]] = {"command": given.get("command", ""), "failed": False}
                     out[-1]["calls"].append(calls[part["id"]])
@@ -948,31 +982,79 @@ def command_fixes(history: list[dict]) -> list[tuple[str, str]]:
     return out
 
 
-def review(graph: dict, files: list[Path]) -> str:
-    """Find the wrong turns. Rewards and twice-seen command fixes apply themselves; the rest is for the agent."""
-    logged = [json.loads(line) for line in read(LOG).splitlines()] if LOG.is_file() else []
-    seen = {row.get("id") for row in logged}
+def results(history: list[dict], known: Iterable[str], ended: bool) -> list[tuple[int, str, str]]:
+    """(turn, skill, "hit" | "miss" | "found"), from what the briefs of this session really named.
+
+    A named skill is a hit when it is used within WAIT more requests, else a miss; one still waiting is left out until
+    then, or until the session ended. One already in use before it was named says nothing. A skill the agent opened
+    without being told proves more than a hit: the brief must not feed itself.
+    """
+    known, out = set(known), []
+    used: set[str] = set()   # in this session so far
+    told: set[str] = set()
+    for number, turn in enumerate(history):
+        told |= {name.split(":")[-1] for name in turn["named"]}
+        for name in turn["named"]:
+            short = name.split(":")[-1]
+            if name not in known or short in used:
+                continue
+            if any(short in later["touched"] for later in history[number:number + WAIT + 1]):
+                out.append((number, name, "hit"))
+            elif ended or len(history) > number + WAIT:
+                out.append((number, name, "miss"))
+        out += [(number, name, "found") for name in dict.fromkeys(turn["skills"])
+                if name in known and name not in told | used and len(words(turn["said"])) >= 2]
+        used |= turn["touched"]
+    return out
+
+
+def keep_results(graph: dict, file: Path, history: list[dict], ended: bool) -> list[tuple[int, str, str]]:
+    """Write down this session's results that are not in the log yet. Returns all of them."""
+    logged = {json.loads(line).get("id") for line in read(LOG).splitlines()} if LOG.is_file() else set()
+    found = results(history, graph["skills"], ended)
+    for number, skill, result in found:
+        key = f"{file.stem}:{number}:{skill}"
+        if key not in logged:
+            record(history[number]["said"][:200], skill, RESULTS[result], key, result, history[number]["at"][:10])
+    return found
+
+
+def forget_guesses(files: list[Path]) -> None:
+    """Drop results that an older version guessed from sessions which are about to be read again.
+
+    It took points from skills no brief had named, and never saw the ones that were named and ignored.
+    """
+    if not LOG.is_file():
+        return
+    again = {file.stem for file in files}
+    kept = [line for line in read(LOG).splitlines()
+            if "result" in (row := json.loads(line)) or row.get("id", "").split(":")[0] not in again]
+    LOG.write_text("".join(line + "\n" for line in kept), encoding="utf-8", newline="\n")
+
+
+def tally() -> str:
+    """How often the brief was right, over the results still in the log."""
+    rows = [json.loads(line) for line in read(LOG).splitlines()] if LOG.is_file() else []
+    count = Counter(row.get("result") for row in rows)
+    named_ones = count["hit"] + count["miss"]
+    if not named_ones + count["found"]:
+        return "no briefs settled yet"
+    missed = Counter(row["skill"] for row in rows if row.get("result") == "miss").most_common(5)
+    share = f" ({100 * count['hit'] // named_ones}%)" if named_ones else ""
+    return (f"skills named {named_ones}: hits {count['hit']}{share}, misses {count['miss']}; opened without being named {count['found']}"
+            + (". Most missed: " + ", ".join(f"{name} {n}" for name, n in missed) if missed else ""))
+
+
+def review(graph: dict, files: list[Path], ended: bool = True) -> str:
+    """Find the wrong turns. Results and twice-seen command fixes apply themselves; the rest is for the agent."""
     fixes = json.loads(read(FIXES)) if FIXES.is_file() else {}
     pushed, detours = [], []
-    router = Router(graph)
     for file in files:
         history = turns(file)
-        for number, turn in enumerate(history):
-            opened = [s for s in dict.fromkeys(turn["skills"]) if s in graph["skills"]]
-            if opened and len(words(turn["said"])) >= 2:
-                ranked = route(graph, turn["said"], router=router)
-                offered = [s for s in ranked if certain(graph, turn["said"], s, router)]
-                # The opened skill was right; a first pick that was passed over was a detour.
-                # A skill the brief itself put forward proves less than one the agent found: it must not feed itself.
-                outcomes = [(s, SUGGESTED if s in offered else 1) for s in opened]
-                outcomes += [(ranked[0], -1)] if ranked and ranked[0] not in opened else []
-                for skill, score in outcomes:
-                    key = f"{file.stem}:{number}:{skill}"
-                    if key not in seen:
-                        seen.add(key)
-                        record(turn["said"][:200], skill, score, key)
-                if ranked and ranked[0] not in opened:
-                    detours.append(f"- router said {ranked[0]}, agent used {', '.join(opened)}: {turn['said'][:80]}")
+        for number, skill, result in keep_results(graph, file, history, ended or time.time() - file.stat().st_mtime > IDLE):
+            if result == "miss":
+                instead = ", ".join(dict.fromkeys(history[number]["skills"])) or "none"
+                detours.append(f"- named {skill}, opened {instead}: {history[number]['said'][:80]}")
         for number, said in corrections(history):
             before = history[number - 1]["said"] if number else history[number]["said"]
             pushed.append(f"- \"{said[:120]}\" (after: \"{before[:60]}\")")
@@ -983,7 +1065,7 @@ def review(graph: dict, files: list[Path]) -> str:
     FIXES.write_text(json.dumps(fixes, indent=1), encoding="utf-8")
     proven = [key for key, sessions in fixes.items() if len(sessions) >= 2]
     out = ["## User pushed back (record with `learn`, or fix the skill that misled)", *pushed[-12:],
-           "", "## Router was passed over (rewards recorded)", *detours[-8:],
+           "", "## Hits and misses of the brief (recorded)", tally(), *detours[-8:],
            "", "## Command fixes seen in two or more sessions (now shown by the brief)"]
     out += [f"- failed `{k.split(' => ')[0]}`, worked `{k.split(' => ')[1]}`" for k in proven[-10:]]
     return "\n".join(out)
@@ -1153,7 +1235,7 @@ def evaluate(graph: dict) -> str:
     """Prompts in curated.json 'test' are never used as routing rows."""
     tests = curation()["test"]
     router = Router(graph)
-    out = [f"{len(tests)} held-out prompts"]
+    out = [f"in real use  {tally()}", f"{len(tests)} held-out prompts"]
     ranked = [(list(router.rank(p))[:3], want) for p, want in tests if want]
     out.append(f"{'ranking':11} hit@1 {sum(r[:1] == [w] for r, w in ranked)}/{len(ranked)}  "
                f"hit@3 {sum(w in r for r, w in ranked)}/{len(ranked)}")
@@ -1488,8 +1570,12 @@ def main() -> None:
         import stop
         learned, report = DATA / "learned.json", DATA / "USAGE.md"
         stop.refresh_report(report)
+        graph = load()
+        transcript = Path(event.get("transcript_path") or "")
+        if transcript.is_file():
+            keep_results(graph, transcript, turns(transcript), ended=False)
         said = {"systemMessage": warned} if (warned := stop.warning(event, learned, report)) else {}
-        if reason := stop.stop(event, load(), learned):
+        if reason := stop.stop(event, graph, learned):
             said |= {"decision": "block", "reason": reason}
         if said:
             print(json.dumps(said, ensure_ascii=False))
@@ -1563,11 +1649,14 @@ def main() -> None:
             transcript = Path(json.load(sys.stdin).get("transcript_path") or "")
             if not transcript.is_file():
                 return  # closed before the first prompt: Claude Code names a transcript it never wrote
+            forget_guesses([transcript])
             REVIEW.write_text(review(graph, [transcript]) + "\n", encoding="utf-8")
             doctor_notes(build())
             return
         files = sorted(TRANSCRIPTS.glob("*.jsonl"), key=lambda f: f.stat().st_mtime)
-        print(review(graph, files if args.all else files[-1:]))
+        files = files if args.all else files[-1:]
+        forget_guesses(files)
+        print(review(graph, files, ended=False))
         doctor_notes(build())
         return
     if args.command == "usage":

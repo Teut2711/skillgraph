@@ -315,7 +315,7 @@ def test_what_counts_as_a_correction(said: str, corrects: bool) -> None:
 
 def test_a_suggested_skill_earns_half(repo: Path, tmp_path: Path) -> None:
     code = (
-        "import sg, sys, json; from pathlib import Path; sg.route = lambda *a, **k: ['ledger-sync']; "
+        "import sg, sys, json; from pathlib import Path; "
         "sg.review(sg.load(), [Path(sys.argv[1])]); print(sg.LOG.read_text(), end='')"
     )
     calls = [
@@ -324,6 +324,7 @@ def test_a_suggested_skill_earns_half(repo: Path, tmp_path: Path) -> None:
     ]
     rows = [
         {"type": "user", "message": {"content": "sync the ledger"}},
+        {"attachment": {"type": "hook_success", "content": "skillgraph (open only):\nskill ledger-sync  x"}},
         {"type": "assistant", "message": {"content": calls}},
     ]
     session = tmp_path / "s.jsonl"
@@ -332,6 +333,62 @@ def test_a_suggested_skill_earns_half(repo: Path, tmp_path: Path) -> None:
     done = subprocess.run([sys.executable, "-c", code, str(session)], cwd=here, capture_output=True, encoding="utf-8")
     scores = {row["skill"]: row["score"] for row in map(json.loads, done.stdout.splitlines())}
     assert scores == {"ledger-sync": 0.5, "billing-invoice-export": 1}
+
+
+def session_rows(*turns_: tuple[str, str, list[dict]]) -> str:
+    """(what the user said, the skill the brief named, the tool calls made) per request."""
+    rows: list[dict] = []
+    for said, named, calls in turns_:
+        rows.append({"type": "user", "timestamp": "2026-01-02T03:04:05Z", "message": {"content": said}})
+        if named:
+            text = f"skillgraph (open only):\nskill {named}  x"
+            rows.append({"attachment": {"type": "hook_success", "content": text}})
+        parts = [{"type": "tool_use", "id": f"{len(rows)}-{i}", **call} for i, call in enumerate(calls)]
+        rows.append({"type": "assistant", "message": {"content": parts}})
+    return "\n".join(map(json.dumps, rows)) + "\n"
+
+
+def logged(repo: Path) -> list[tuple[str, str, str]]:
+    log = repo / ".claude" / "skills" / "skillgraph" / "log.jsonl"
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.is_file() else []
+    return [(row["id"].split(":")[1], row["skill"], row["result"]) for row in rows if row.get("result")]
+
+
+CAT = {"name": "Bash", "input": {"command": "cat .claude/skills/ledger-sync/SKILL.md | head -50"}}
+LS = {"name": "Bash", "input": {"command": "ls"}}
+
+
+def test_hits_and_misses_are_recorded_while_the_session_runs(repo: Path, tmp_path: Path) -> None:
+    session = tmp_path / "live.jsonl"
+    event = json.dumps({"transcript_path": str(session)})
+    first = ("sync the ledger today", "ledger-sync", [LS])
+    unused = ("export the invoices", "billing-invoice-export", [LS])
+    session.write_text(session_rows(first, unused), encoding="utf-8")
+    sg(repo, "stop", stdin=event)
+    assert logged(repo) == [], "both may still be opened"
+    session.write_text(session_rows(first, unused, ("go on with it", "", [CAT])), encoding="utf-8")
+    sg(repo, "stop", stdin=event)
+    sg(repo, "stop", stdin=event)
+    assert logged(repo) == [("0", "ledger-sync", "hit")], "once, also when only a shell command opened it"
+    more = ("and now the next", "", [LS])
+    session.write_text(session_rows(first, unused, ("go on with it", "", [CAT]), more), encoding="utf-8")
+    sg(repo, "stop", stdin=event)
+    assert logged(repo)[1:] == [("1", "billing-invoice-export", "miss")]
+    assert "hits 1 (50%), misses 1" in sg(repo, "eval").stdout
+
+
+def test_the_end_of_a_session_settles_what_still_waits(repo: Path, tmp_path: Path) -> None:
+    session = tmp_path / "over.jsonl"
+    rows = session_rows(("sync the ledger today", "ledger-sync", [LS]), ("read our doctor page", "", [CAT]))
+    session.write_text(rows.replace("skills/ledger-sync", "skills/skill-doctor"), encoding="utf-8")
+    log = repo / ".claude" / "skills" / "skillgraph" / "log.jsonl"
+    guess = {"date": "2026-01-02", "task": "t", "skill": "ledger-sync", "score": -1}
+    kept = guess | {"id": "another:0:ledger-sync"}
+    old = [guess | {"id": "over:0:ledger-sync"}, kept, guess]
+    log.write_text("".join(json.dumps(r) + "\n" for r in old), encoding="utf-8")
+    sg(repo, "review", "--hook", stdin=json.dumps({"transcript_path": str(session)}))
+    assert logged(repo) == [("0", "ledger-sync", "miss"), ("1", "skill-doctor", "found")]
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 4, "an older version's guess about this session went"
 
 
 def test_a_session_closed_before_its_first_prompt_is_not_reviewed(repo: Path, tmp_path: Path) -> None:

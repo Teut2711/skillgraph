@@ -531,7 +531,8 @@ def rewards(state: dict, wanted: str):
             r["task"][:240],
             r["skill"],
             html.span(
-                {"class_name": "good" if r["score"] > 0 else "bad"}, "worked" if r["score"] > 0 else "passed over"
+                {"class_name": "good" if r["score"] > 0 else "bad"},
+                r.get("result") or ("worked" if r["score"] > 0 else "passed over"),
             ),
         ]
         for r in matching(state["rewards"], wanted)
@@ -540,7 +541,8 @@ def rewards(state: dict, wanted: str):
     return html.div(
         html.p(
             {"class_name": "dim"},
-            "Which skill a request really used. Similar requests lean towards what worked; a result "
+            "Hit: the brief named the skill and it was used. Miss: named, not used. Found: used without being "
+            "named. Similar requests lean towards what worked; a result "
             "counts half as much after two months.",
         ),
         table([("Date", "fit"), ("Request", ""), ("Skill", "fit"), ("Result", "fit")], rows, "No results yet."),

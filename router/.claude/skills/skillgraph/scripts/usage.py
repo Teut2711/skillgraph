@@ -28,16 +28,6 @@ def text_size(content: str | list | None) -> int:
     return len(content or "")
 
 
-def briefed(row: dict) -> tuple[list[str], int]:
-    """The skills a brief put into the context, and its size."""
-    held = row.get("attachment") or {}
-    if held.get("type") not in {"hook_success", "hook_additional_context"}:
-        return [], 0
-    text = held.get("content") or held.get("stdout") or ""
-    text = "\n".join(map(str, text)) if isinstance(text, list) else str(text)
-    return (re.findall(r"^skill ([\w:-]+)", text, re.M), len(text)) if text.startswith("skillgraph (") else ([], 0)
-
-
 def study(file: Path, since: float) -> dict:
     """One transcript. A reply is stored as several rows repeating one usage block, so count each message id once."""
     calls: dict[str, tuple[str, dict]] = {}
@@ -50,7 +40,7 @@ def study(file: Path, since: float) -> dict:
             continue  # the last line of a session still being written
         stamp = row.get("timestamp")
         when = datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone() if stamp else None
-        offered, size = briefed(row)
+        offered, size = sg.briefed(row)
         if size and when and when.timestamp() >= since and (offered, size) != last:
             last = (offered, size)
             offers.append({"day": when.date().isoformat(), "size": size, "skills": len(offered), "opened": 0})
