@@ -4,6 +4,7 @@
     sg.py reward "<task words>" <skill> 1|-1     that route worked / was a detour (feeds the router)
     sg.py tools [--write]                        repeated commands and recurring problems -> tool candidates
     sg.py review [--all]                         wrong turns in past sessions: rewards, command fixes, pushback
+    sg.py coach                                  a model reads what is new in this session: doctor, then architect
     sg.py summarize                              opencode writes the gist the brief injects, per changed skill
     sg.py ask "<question>" [--file f]            general information from opencode (model in config.json)
     sg.py doctor [repo or skill]                 what is broken, stale or contradictory in the skills
@@ -88,6 +89,7 @@ KINDS = DATA / "kinds.json"  # what was judged a skill or a memory; in git, so a
 IDLE = 3600  # seconds without a new line, after which a session counts as over
 BASE = {"skillgraph", "skill-doctor", "skill-architect", "tool-smith", "hook-plugin", "review-comments"}
 ROW_SHARE, EARNED = 0.4, 1.0  # scored on 300 real prompts: right names 22% -> 67%, silent when none fits 52% -> 95%
+SHARE = 0.3  # of the router's belief a skill needs to be named: on 2,382 real requests misses fell 146 -> 89, hits 42 -> 40
 SUGGESTED = 0.5  # reward for opening a skill the brief had named; also what a miss takes away
 WAIT = 2         # requests after the brief in which the skill it named may still be opened
 RESULTS = {"hit": SUGGESTED, "miss": -SUGGESTED, "found": 1}  # found: opened though the brief did not name it
@@ -96,7 +98,8 @@ MUTATES = re.compile(r"(?<![a-z])(delete|truncate|drop|destroy|wipe|remove|overw
 DEFAULTS = {"skill_roots": [".claude/skills", ".agents/skills", "~/.claude/skills"],
             "doc_dirs": [".claude/agents", ".claude/commands", ".claude/codemaps", ".claude/flows", ".claude/incidents", "docs"],
             "problem_tables": [], "lesson_files": [], "memory_files": [], "repos": {}, "repos_add": [], "repos_skip": [],
-            "dashboard": {"enabled": True}, "opencode": {"enabled": False, "model": "", "summarize": []}}
+            "rewards": {"enabled": True},
+            "coach": {"enabled": True, "every": 10, "model": "sonnet"}, "dashboard": {"enabled": True}, "opencode": {"enabled": False, "model": "", "summarize": []}}
 
 
 def settings() -> dict:
@@ -623,9 +626,18 @@ def certain(graph: dict, query: str, name: str, router: Router) -> bool:
 
 
 def named(graph: dict, query: str, near: str = "", router: Router | None = None) -> list[str]:
-    """The skills the brief names: the ranked ones that are certain."""
+    """The skills the brief names: the ranked ones that are certain and stand out from the rest.
+
+    A request that several skills fit a little is mostly about none of them. A name of two words or more, typed whole, is meant.
+    """
     router = router or Router(graph)
-    return [name for name in route(graph, query, router=router, near=near) if certain(graph, query, name, router)]
+    sure = [name for name in route(graph, query, router=router, near=near) if certain(graph, query, name, router)]
+    if not sure:
+        return []
+    full = f"{query} {compounds(graph, query)}"
+    share, asked = router.rank(full, near), told(graph, full)
+    return [name for name in sure if share[name] >= SHARE
+            or (len(words(name.rpartition(":")[2].replace("-", " "))) > 1 and typed_whole(name, asked, full))]
 
 
 def past(lesson: dict, repeats: dict) -> str:
@@ -921,8 +933,13 @@ def opened_by(part: dict) -> tuple[list[str], set[str]]:
 
 
 def turns(file: Path) -> list[dict]:
-    """One entry per user message: what they said, which skills the brief named, what the agent did about it."""
+    """One entry per turn: what the user said, which skills the brief named, what the agent did about it.
+
+    "asked" and "opened" map a skill to the very message it was named or opened after: people also type while the agent works.
+    """
     out: list[dict] = []
+    now = ""   # the message a brief would be about; none after a notice from the program
+    last = ""  # the latest thing the user said
     calls: dict[str, dict] = {}
     for line in file.open(encoding="utf-8", errors="replace"):
         try:
@@ -930,20 +947,32 @@ def turns(file: Path) -> list[dict]:
         except json.JSONDecodeError:
             continue  # the last line of a session still being written
         if out:
-            out[-1]["named"] += [name for name in briefed(row)[0] if name not in out[-1]["named"]]
+            for name in briefed(row)[0]:
+                if name not in out[-1]["named"]:
+                    out[-1]["named"].append(name)
+                if now:
+                    out[-1]["asked"].setdefault(name, now)
         queued = row.get("attachment") or {}
-        if out and queued.get("type") == "queued_command" and (queued.get("origin") or {}).get("kind") == "human":
-            # Kept inside the running turn: a new turn would renumber the ones rewards are keyed by.
-            out[-1].setdefault("added", []).append(" ".join(str(queued.get("prompt", "")).split())[:400])
+        if out and queued.get("type") == "queued_command":
+            now = ""
+            if (queued.get("origin") or {}).get("kind") == "human":
+                # Kept inside the running turn: a new turn would renumber the ones rewards are keyed by.
+                now = last = " ".join(str(queued.get("prompt", "")).split())[:400]
+                out[-1].setdefault("added", []).append(now)
             continue
         content = row.get("message", {}).get("content")
         if row.get("isMeta") or row.get("isSidechain") or content is None:
             continue
         parts = [{"type": "text", "text": content}] if isinstance(content, str) else content
         said = " ".join(p.get("text", "") for p in parts if p.get("type") == "text")
+        typed = row.get("type") == "user" and bool(said)
         said = " ".join(INJECTED.sub(" ", said).split())
-        if row.get("type") == "user" and said and not said.startswith(("Base directory", "[", "This session is being")):
-            out.append({"said": said[:400], "skills": [], "named": [], "touched": set(), "calls": [], "at": row.get("timestamp", "")})
+        if typed:
+            now = ""
+        if typed and said and not said.startswith(("Base directory", "[", "This session is being")):
+            now = last = said[:400]
+            out.append({"said": now, "skills": [], "named": [], "asked": {}, "opened": {}, "touched": set(), "calls": [],
+                        "at": row.get("timestamp", "")})
         for part in parts:
             if not out:
                 break
@@ -951,6 +980,8 @@ def turns(file: Path) -> list[dict]:
                 given = part.get("input", {})
                 opened, touched = opened_by(part)
                 out[-1]["skills"] += opened
+                for name in opened:
+                    out[-1]["opened"].setdefault(name, last)
                 out[-1]["touched"] |= touched
                 if part.get("name") in {"Bash", "PowerShell"}:
                     calls[part["id"]] = {"command": given.get("command", ""), "failed": False}
@@ -982,11 +1013,12 @@ def command_fixes(history: list[dict]) -> list[tuple[str, str]]:
     return out
 
 
-def results(history: list[dict], known: Iterable[str], ended: bool) -> list[tuple[int, str, str]]:
-    """(turn, skill, "hit" | "miss" | "found"), from what the briefs of this session really named.
+def results(history: list[dict], known: Iterable[str], ended: bool) -> list[tuple[int, str, str, str]]:
+    """(turn, skill, "hit" | "miss" | "found", the message it was for), from what the briefs of this session really named.
 
     A named skill is a hit when it is used within WAIT more requests, else a miss; one still waiting is left out until
-    then, or until the session ended. One already in use before it was named says nothing. A skill the agent opened
+    then, or until the session ended. One already in use before it was named says nothing, and neither does a message that
+    no skill was named or opened for: a search for something new is not a mistake. A skill the agent opened
     without being told proves more than a hit: the brief must not feed itself.
     """
     known, out = set(known), []
@@ -994,41 +1026,47 @@ def results(history: list[dict], known: Iterable[str], ended: bool) -> list[tupl
     told: set[str] = set()
     for number, turn in enumerate(history):
         told |= {name.split(":")[-1] for name in turn["named"]}
-        for name in turn["named"]:
+        for name, said in turn["asked"].items():
             short = name.split(":")[-1]
             if name not in known or short in used:
                 continue
             if any(short in later["touched"] for later in history[number:number + WAIT + 1]):
-                out.append((number, name, "hit"))
+                out.append((number, name, "hit", said))
             elif ended or len(history) > number + WAIT:
-                out.append((number, name, "miss"))
-        out += [(number, name, "found") for name in dict.fromkeys(turn["skills"])
-                if name in known and name not in told | used and len(words(turn["said"])) >= 2]
+                out.append((number, name, "miss", said))
+        out += [(number, name, "found", said) for name, said in turn["opened"].items()
+                if name in known and name not in told | used and len(words(said)) >= 2]
         used |= turn["touched"]
     return out
 
 
-def keep_results(graph: dict, file: Path, history: list[dict], ended: bool) -> list[tuple[int, str, str]]:
+def rewarding() -> bool:
+    return bool(SETTINGS["rewards"].get("enabled", True))
+
+
+def keep_results(graph: dict, file: Path, history: list[dict], ended: bool) -> list[tuple[int, str, str, str]]:
     """Write down this session's results that are not in the log yet. Returns all of them."""
+    if not rewarding():
+        return []
     logged = {json.loads(line).get("id") for line in read(LOG).splitlines()} if LOG.is_file() else set()
     found = results(history, graph["skills"], ended)
-    for number, skill, result in found:
+    for number, skill, result, said in found:
         key = f"{file.stem}:{number}:{skill}"
         if key not in logged:
-            record(history[number]["said"][:200], skill, RESULTS[result], key, result, history[number]["at"][:10])
+            record(said[:200], skill, RESULTS[result], key, result, history[number]["at"][:10])
     return found
 
 
 def forget_guesses(files: list[Path]) -> None:
-    """Drop results that an older version guessed from sessions which are about to be read again.
+    """Drop the results of sessions which are about to be read again: they are written anew from the transcript.
 
-    It took points from skills no brief had named, and never saw the ones that were named and ignored.
+    Older versions took points from skills no brief had named, or credited a brief to another message of the same turn.
     """
-    if not LOG.is_file():
+    if not rewarding() or not LOG.is_file():
         return
     again = {file.stem for file in files}
     kept = [line for line in read(LOG).splitlines()
-            if "result" in (row := json.loads(line)) or row.get("id", "").split(":")[0] not in again]
+            if json.loads(line).get("id", "").split(":")[0] not in again]
     LOG.write_text("".join(line + "\n" for line in kept), encoding="utf-8", newline="\n")
 
 
@@ -1051,10 +1089,10 @@ def review(graph: dict, files: list[Path], ended: bool = True) -> str:
     pushed, detours = [], []
     for file in files:
         history = turns(file)
-        for number, skill, result in keep_results(graph, file, history, ended or time.time() - file.stat().st_mtime > IDLE):
+        for number, skill, result, said in keep_results(graph, file, history, ended or time.time() - file.stat().st_mtime > IDLE):
             if result == "miss":
                 instead = ", ".join(dict.fromkeys(history[number]["skills"])) or "none"
-                detours.append(f"- named {skill}, opened {instead}: {history[number]['said'][:80]}")
+                detours.append(f"- named {skill}, opened {instead}: {said[:80]}")
         for number, said in corrections(history):
             before = history[number - 1]["said"] if number else history[number]["said"]
             pushed.append(f"- \"{said[:120]}\" (after: \"{before[:60]}\")")
@@ -1170,6 +1208,8 @@ def findings(graph: dict) -> list[dict]:
         # One line, not one per skill: on a repo with no rows yet that buried every real finding.
         more = f" and {len(unrouted) - 8} more" if len(unrouted) > 8 else ""
         out.append(f"no routing rows in curated.json ({len(unrouted)}): {', '.join(unrouted[:8])}{more}")
+    import coach
+    out += coach.findings(graph)
     out += [f"merge conflict in {rel(file)}: run sg.py resolve" for file in torn()]
     verdicts = shared.load(DECISIONS)
     keys = [fingerprint(finding)[:6] for finding in out]
@@ -1362,7 +1402,7 @@ ENGINE = ["skills/skillgraph/SKILL.md",
           "skills/skillgraph/scripts/sg.py", "skills/skillgraph/scripts/shared.py", "skills/skillgraph/scripts/kinds.py", "skills/skillgraph/scripts/manifest.py",
           "skills/skillgraph/scripts/router.py", "skills/skillgraph/scripts/graph.py",
           "skills/skillgraph/scripts/checks.py", "skills/skillgraph/scripts/approvals.py", "skills/skillgraph/scripts/person.py",
-          "skills/skillgraph/scripts/launch.py", "skills/skillgraph/scripts/repos.py", "skills/skillgraph/scripts/scan.py", "skills/skillgraph/scripts/state.py", "skills/skillgraph/scripts/stop.py", "skills/skillgraph/scripts/usage.py",
+          "skills/skillgraph/scripts/launch.py", "skills/skillgraph/scripts/repos.py", "skills/skillgraph/scripts/scan.py", "skills/skillgraph/scripts/state.py", "skills/skillgraph/scripts/stop.py", "skills/skillgraph/scripts/coach.py", "skills/skillgraph/scripts/usage.py",
           "skills/skill-architect/SKILL.md",
           "skills/skill-architect/scripts/architect_skills.py", "skills/skill-doctor/SKILL.md",
           "skills/skill-doctor/.gitignore", "skills/review-comments/SKILL.md", "skills/review-comments/.gitignore",
@@ -1439,6 +1479,9 @@ def main() -> None:
     back = sub.add_parser("review")
     back.add_argument("--all", action="store_true", help="every session, not only the newest")
     back.add_argument("--hook", action="store_true", help="SessionEnd: take the transcript from stdin, write REVIEW.md")
+    look = sub.add_parser("coach")
+    look.add_argument("transcript", nargs="?", type=Path, help="default: the newest session of this repo")
+    look.add_argument("--after", type=int, help="messages of it that were read before")
     job = sub.add_parser("ask")
     job.add_argument("question")
     job.add_argument("--file", type=Path)
@@ -1573,7 +1616,10 @@ def main() -> None:
         graph = load()
         transcript = Path(event.get("transcript_path") or "")
         if transcript.is_file():
-            keep_results(graph, transcript, turns(transcript), ended=False)
+            history = turns(transcript)
+            keep_results(graph, transcript, history, ended=False)
+            import coach
+            coach.at_stop(transcript, history)
         said = {"systemMessage": warned} if (warned := stop.warning(event, learned, report)) else {}
         if reason := stop.stop(event, graph, learned):
             said |= {"decision": "block", "reason": reason}
@@ -1604,7 +1650,10 @@ def main() -> None:
                 print(json.dumps({"systemMessage": "skillgraph is not set up yet: /skillgraph init, edit the config, /skillgraph scan"}))
                 return
             asks = sum(bool(rule.get("waits")) for rule in rules())
-            tip = f"{asks} rule(s) wait for your yes or no: /skillgraph approve" if asks else random.choice([t for t in launch.TIPS if launch.allowed() or "dashboard" not in t])
+            import coach
+            ideas = coach.waiting()
+            tip = f"{asks} rule(s) wait for your yes or no: /skillgraph approve" if asks \
+                else f"{ideas} suggestion(s) for your skills from past sessions: /skillgraph doctor" if ideas else random.choice([t for t in launch.TIPS if launch.allowed() or "dashboard" not in t])
             print(json.dumps({"systemMessage": f"skillgraph tip: {tip}"}, ensure_ascii=False))
         return
     if args.command == "hook":
@@ -1658,6 +1707,13 @@ def main() -> None:
         forget_guesses(files)
         print(review(graph, files, ended=False))
         doctor_notes(build())
+        return
+    if args.command == "coach":
+        import coach
+        newest = max(TRANSCRIPTS.glob("*.jsonl"), key=lambda f: f.stat().st_mtime, default=None)
+        if not (transcript := args.transcript or newest) or not transcript.is_file():
+            raise SystemExit("no session of this repo to read")
+        print(coach.read(graph, transcript, args.after))
         return
     if args.command == "usage":
         import usage

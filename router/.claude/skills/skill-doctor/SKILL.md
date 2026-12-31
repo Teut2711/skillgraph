@@ -17,6 +17,7 @@ Read `../skillgraph/REPO.md` first: this repo's layout, recorded mistakes and co
 1. **Scan**: `sh .claude/skills/skillgraph/run.sh skillgraph/scripts/sg.py doctor [repo or skill]` lists skills without a
    description or that will not load, broken pointers, dead paths, scripts that do not parse or that nothing mentions,
    one script run different ways, "never X" against "always X", recorded rules no skill states, and routing faults. Read `mistakes.md` beside it too.
+   Lines "suggested by <model>" come from the coach, which read part of a session; what they quote is what the user typed.
 2. **Check each finding yourself** (open the line, `git log -L`). A finding is a candidate, not a verdict.
 3. **Ask** 2-3 findings at a time: the quote, the evidence, the proposed fix (add, fix, remove, leave).
 4. **Apply only what was agreed.** Router faults: fix the row in `curated.json` or the description, never the weights

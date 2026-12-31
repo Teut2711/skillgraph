@@ -41,11 +41,16 @@ size. In Claude Code a wrong command or repo name is answered with the one to ty
    If it answers that an earlier one looks the same, and it is: `$SG again <id>` (see "Repeats").
 3. **Route feedback**: `$SG reward "<task words>" <skill> 1` (worked) or `-1` (detour). Counts half as much after two months.
    Hits (named and used within three requests), misses (named, not used) and skills opened without being named are recorded
-   by themselves at every stop; `$SG eval` prints the totals. Misses lower a skill's rank, they never silence it.
+   by themselves at every stop, each for the message it was about; `$SG eval` prints the totals. A message no skill fits
+   records nothing. `"rewards": {"enabled": false}` in `config.json` turns this off. Misses lower a skill's rank, and one
+   that does not stand out from the others is not named.
 4. **Tools**: `$SG tools` lists commands typed again and again and problems that recur. Pick one, then
    `$SG new <name> "<what>" "<asked as>"`, write the script, run it, and add a test prompt to `curated.json`.
    Extend an existing tool before making a new one.
-5. **Health**: `$SG doctor` (see `skill-doctor`), `$SG eval` after any change to rows or scoring, and
+5. **Coach**: every 10 messages (`coach.every`) Claude Sonnet (`coach.model`) reads the new part of the session in the
+   background: first as doctor, then as architect. It only suggests; `$SG doctor` lists what is left. After a detour that a
+   skill caused, do not wait: run `$SG coach`. `"coach": {"enabled": false}` in `config.json` turns it off.
+6. **Health**: `$SG doctor` (see `skill-doctor`), `$SG eval` after any change to rows or scoring, and
    `skill-architect` for size.
 
 opencode (set in `config.json`) only summarizes and answers general questions: `$SG summarize` after skills change, so the brief

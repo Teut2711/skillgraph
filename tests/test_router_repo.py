@@ -377,6 +377,79 @@ def test_hits_and_misses_are_recorded_while_the_session_runs(repo: Path, tmp_pat
     assert "hits 1 (50%), misses 1" in sg(repo, "eval").stdout
 
 
+def test_each_message_gets_its_own_result(repo: Path, tmp_path: Path) -> None:
+    def queued(text: str, kind: str = "human") -> dict:
+        return {"attachment": {"type": "queued_command", "prompt": text, "origin": {"kind": kind}}}
+
+    def named(skill: str) -> dict:
+        return {"attachment": {"type": "hook_success", "content": f"skillgraph (open only):\nskill {skill}  x"}}
+
+    def calls(call: dict) -> dict:
+        return {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "1", **call}]}}
+
+    doctor = {"name": "Skill", "input": {"skill": "skill-doctor"}}
+    rows = [
+        {"type": "user", "timestamp": "2026-01-02T03:04:05Z", "message": {"content": "yes"}},
+        queued("sync the ledger today"),
+        named("ledger-sync"),
+        queued("export the invoices"),
+        named("billing-invoice-export"),
+        queued("<task-notification>x</task-notification>", "task-notification"),
+        named("tool-smith"),
+        calls(CAT),
+        queued("check whether pages are stale"),
+        calls(doctor),
+    ]
+    session = tmp_path / "mid.jsonl"
+    session.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    sg(repo, "review", "--hook", stdin=json.dumps({"transcript_path": str(session)}))
+    log = repo / ".claude" / "skills" / "skillgraph" / "log.jsonl"
+    found = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert [(r["task"], r["skill"], r["result"]) for r in found] == [
+        ("sync the ledger today", "ledger-sync", "hit"),
+        ("export the invoices", "billing-invoice-export", "miss"),
+        ("check whether pages are stale", "skill-doctor", "found"),
+    ]
+
+
+def test_a_message_no_skill_fits_records_nothing(repo: Path, tmp_path: Path) -> None:
+    session = tmp_path / "new.jsonl"
+    session.write_text(session_rows(("who won the cricket match", "", [LS])), encoding="utf-8")
+    sg(repo, "review", "--hook", stdin=json.dumps({"transcript_path": str(session)}))
+    assert logged(repo) == []
+
+
+def test_rewards_can_be_turned_off_and_keep_the_log(repo: Path, tmp_path: Path) -> None:
+    data = repo / ".claude" / "skills" / "skillgraph"
+    write(data / "config.json", '{"rewards": {"enabled": false}}')
+    row = {"date": "2026-01-02", "task": "t", "skill": "ledger-sync", "score": 0.5, "result": "hit"}
+    row["id"] = "off:0:ledger-sync"
+    write(data / "log.jsonl", json.dumps(row) + "\n")
+    session = tmp_path / "off.jsonl"
+    session.write_text(session_rows(("export the invoices", "billing-invoice-export", [LS])), encoding="utf-8")
+    event = json.dumps({"transcript_path": str(session)})
+    sg(repo, "stop", stdin=event)
+    sg(repo, "review", "--hook", stdin=event)
+    assert logged(repo) == [("0", "ledger-sync", "hit")]
+
+
+def test_a_skill_that_does_not_stand_out_is_not_named(repo: Path) -> None:
+    code = (
+        "import sg\n"
+        "class Even(sg.Router):\n"
+        "    def rank(self, query, near=''):\n"
+        "        return dict.fromkeys(super().rank(query, near), 0.1)\n"
+        "g = sg.load()\n"
+        "print([bool(sg.named(g, q, router=r(g))) for q in ('reconcile the accounts', 'run billing invoice export')"
+        " for r in (sg.Router, Even)])"
+    )
+    here = repo / ".claude" / "skills" / "skillgraph" / "scripts"
+    rows = {"tasks": {"ledger-sync": ["reconcile accounts ledger"]}, "test": []}
+    write(repo / ".claude" / "skills" / "skillgraph" / "curated.json", json.dumps(rows))
+    done = subprocess.run([sys.executable, "-c", code], cwd=here, capture_output=True, encoding="utf-8")
+    assert done.stdout.strip() == "[True, False, True, True]", done.stderr
+
+
 def test_the_end_of_a_session_settles_what_still_waits(repo: Path, tmp_path: Path) -> None:
     session = tmp_path / "over.jsonl"
     rows = session_rows(("sync the ledger today", "ledger-sync", [LS]), ("read our doctor page", "", [CAT]))
@@ -720,6 +793,12 @@ def test_init_writes_settings_and_scan_obeys_them(meta: Path) -> None:
     said = typed(meta, "init")
     assert "repo backend: on" in said and "/skillgraph scan" in said
     config = json.loads((data / "config.json").read_text(encoding="utf-8"))
+    assert config["rewards"] == {"enabled": True}
+    del config["rewards"]
+    write(data / "config.json", json.dumps(config))
+    typed(meta, "init")
+    config = json.loads((data / "config.json").read_text(encoding="utf-8"))
+    assert config["rewards"] == {"enabled": True}, "a config from before the switch gets it"
     assert config["dashboard"] == {"enabled": True} and config["repos"]["backend"] is True
     config["repos"]["backend"] = False
     write(data / "config.json", json.dumps(config))

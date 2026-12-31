@@ -13,6 +13,9 @@ seen.json
 USAGE.md
 .venv/
 learned.json
+coach.json
+coach.jsonl
+coach.log
 history.jsonl
 dashboard.json
 scan.json

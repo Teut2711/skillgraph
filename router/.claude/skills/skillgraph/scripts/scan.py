@@ -14,6 +14,10 @@ from state import own
 LAST = sg.DATA / "scan.json"
 MISTAKES = "# Mistakes not to repeat in this repo\n\nWritten by skillgraph, run from the main folder.\n\n"
 ROWS = json.dumps({"tasks": {}, "test": []}, indent=2) + "\n"
+SWITCHES = {"// rewards": "after each answer, note which skills the brief named were used; false turns it off",
+           "rewards": sg.DEFAULTS["rewards"],
+           "// coach": "after every so many messages this Claude model reads the new part of the session and suggests skill edits; false turns it off",
+           "coach": sg.DEFAULTS["coach"]}
 SHOWN = 8  # names per line of the report
 
 
@@ -34,7 +38,7 @@ def snapshot(graph: dict) -> dict:
 def init() -> str:
     """The config file with every setting and every repo found, for the user to edit before the first scan. Reads nothing else.
 
-    Run again it only adds repos that are new, so what the user chose stays.
+    Run again it only adds repos that are new and switches that an older version did not have, so what the user chose stays.
     """
     kept = shared.load(sg.CONFIG)
     listed = {*kept.get("repos_add", []), *kept.get("repos_skip", [])}
@@ -44,8 +48,10 @@ def init() -> str:
         new = {name: used for name, used in found.items() if name not in kept.get("repos", {})}
         if new:
             kept["repos"] = kept.get("repos", {}) | new
+        added = not SWITCHES.keys() <= kept.keys()
+        kept = kept | {key: value for key, value in SWITCHES.items() if key not in kept}
     else:
-        new = found
+        new, added = found, False
         kept = {
             "// skill_roots": "where skills are looked for, from the repo's main folder; ~ is allowed",
             "skill_roots": sg.DEFAULTS["skill_roots"], "doc_dirs": sg.DEFAULTS["doc_dirs"],
@@ -55,6 +61,7 @@ def init() -> str:
             "memory_files": [],
             "// repos": "found inside this one: false leaves a repo alone",
             "repos": found,
+            **SWITCHES,
             "// dashboard": "its packages are fetched only when it is opened; false turns it off",
             "dashboard": sg.DEFAULTS["dashboard"],
             "// opencode": "sends the skills listed under summarize to that model, nothing else",
@@ -66,10 +73,10 @@ def init() -> str:
         title = f"Written: {sg.rel(sg.CONFIG)}"
     if sg.CONFIG.is_file():
         title = f"{sg.rel(sg.CONFIG)} is there already; your settings stay." + (f" Added repos: {some(list(new))}" if new else "")
-    if new or not sg.CONFIG.is_file():
+    if new or added or not sg.CONFIG.is_file():
         shared.save(sg.CONFIG, kept)
     repos = "".join(f"\n  repo {name}: {'on' if used else 'off'}" for name, used in kept.get("repos", {}).items())
-    return f"{title}{repos}\n1. Edit it: repos on or off, dashboard, opencode.\n2. Type /skillgraph scan to read the repo and set it up."
+    return f"{title}{repos}\n1. Edit it: repos on or off, rewards, coach, dashboard, opencode.\n2. Type /skillgraph scan to read the repo and set it up."
 
 
 def study(wait: bool) -> None:

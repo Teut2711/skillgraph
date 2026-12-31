@@ -208,7 +208,17 @@ that two-line gist. Off until `config.json` turns it on . Only the skills you li
 }
 ```
 
-The dashboard is on unless `config.json` says `"dashboard": {"enabled": false}`; its packages are fetched the first time you open it, never
+The coach is on by default: every 10 messages the `claude` command sends what you typed since, the commands that failed and the skills
+involved to Claude Sonnet, with no tools, in the background. It uses your Claude plan. It reads as doctor, then as architect, and only
+suggests: `/skillgraph doctor` lists the suggestions, and nothing is edited before you agree. In `config.json`:
+
+```json
+{
+  "coach": {"enabled": true, "every": 10, "model": "sonnet"}
+}
+```
+
+Rewards are recorded at every stop unless `config.json` says `"rewards": {"enabled": false}`. The dashboard is on unless `config.json` says `"dashboard": {"enabled": false}`; its packages are fetched the first time you open it, never
 otherwise.
 
 `sg.py summarize` refreshes changed skills; `sg.py ask "<question>"` asks general questions.

@@ -65,6 +65,7 @@ for file in \
     .claude/skills/skillgraph/scripts/scan.py \
     .claude/skills/skillgraph/scripts/state.py \
     .claude/skills/skillgraph/scripts/stop.py \
+    .claude/skills/skillgraph/scripts/coach.py \
     .claude/skills/skillgraph/scripts/usage.py \
     .claude/skills/review-comments/SKILL.md \
     .claude/skills/review-comments/.gitignore \
