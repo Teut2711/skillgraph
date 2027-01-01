@@ -218,7 +218,7 @@ suggests: `/skillgraph doctor` lists the suggestions, and nothing is edited befo
 }
 ```
 
-Rewards are recorded at every stop unless `config.json` says `"rewards": {"enabled": false}`. The dashboard is on unless `config.json` says `"dashboard": {"enabled": false}`; its packages are fetched the first time you open it, never
+Rewards are recorded at every stop, with one line on screen when there is something new, unless `config.json` says `"rewards": {"enabled": false}`. The dashboard is on unless `config.json` says `"dashboard": {"enabled": false}`; its packages are fetched the first time you open it, never
 otherwise.
 
 `sg.py summarize` refreshes changed skills; `sg.py ask "<question>"` asks general questions.

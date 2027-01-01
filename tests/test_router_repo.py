@@ -367,12 +367,13 @@ def test_hits_and_misses_are_recorded_while_the_session_runs(repo: Path, tmp_pat
     sg(repo, "stop", stdin=event)
     assert logged(repo) == [], "both may still be opened"
     session.write_text(session_rows(first, unused, ("go on with it", "", [CAT])), encoding="utf-8")
-    sg(repo, "stop", stdin=event)
-    sg(repo, "stop", stdin=event)
+    said = json.loads(sg(repo, "stop", stdin=event).stdout)
+    assert said == {"systemMessage": "skillgraph: ledger-sync +0.5 (named and used)"}, "for the user, not the agent"
+    assert sg(repo, "stop", stdin=event).stdout == "", "said once"
     assert logged(repo) == [("0", "ledger-sync", "hit")], "once, also when only a shell command opened it"
     more = ("and now the next", "", [LS])
     session.write_text(session_rows(first, unused, ("go on with it", "", [CAT]), more), encoding="utf-8")
-    sg(repo, "stop", stdin=event)
+    assert "billing-invoice-export -0.5 (named, not used)" in sg(repo, "stop", stdin=event).stdout
     assert logged(repo)[1:] == [("1", "billing-invoice-export", "miss")]
     assert "hits 1 (50%), misses 1" in sg(repo, "eval").stdout
 

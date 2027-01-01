@@ -1044,8 +1044,9 @@ def rewarding() -> bool:
     return bool(SETTINGS["rewards"].get("enabled", True))
 
 
-def keep_results(graph: dict, file: Path, history: list[dict], ended: bool) -> list[tuple[int, str, str, str]]:
-    """Write down this session's results that are not in the log yet. Returns all of them."""
+def keep_results(graph: dict, file: Path, history: list[dict], ended: bool,
+                 new: list[tuple[str, str]] | None = None) -> list[tuple[int, str, str, str]]:
+    """Write down this session's results that are not in the log yet, and add those to `new`. Returns all of them."""
     if not rewarding():
         return []
     logged = {json.loads(line).get("id") for line in read(LOG).splitlines()} if LOG.is_file() else set()
@@ -1054,7 +1055,15 @@ def keep_results(graph: dict, file: Path, history: list[dict], ended: bool) -> l
         key = f"{file.stem}:{number}:{skill}"
         if key not in logged:
             record(said[:200], skill, RESULTS[result], key, result, history[number]["at"][:10])
+            if new is not None:
+                new.append((skill, result))
     return found
+
+
+def scored(new: list[tuple[str, str]]) -> str:
+    """One line for the user about the results just written down; "" when there are none."""
+    means = {"hit": "named and used", "miss": "named, not used", "found": "used without being named"}
+    return "skillgraph: " + "; ".join(f"{skill} {RESULTS[result]:+g} ({means[result]})" for skill, result in new) if new else ""
 
 
 def forget_guesses(files: list[Path]) -> None:
@@ -1615,12 +1624,15 @@ def main() -> None:
         stop.refresh_report(report)
         graph = load()
         transcript = Path(event.get("transcript_path") or "")
+        new: list[tuple[str, str]] = []
         if transcript.is_file():
             history = turns(transcript)
-            keep_results(graph, transcript, history, ended=False)
+            keep_results(graph, transcript, history, ended=False, new=new)
             import coach
             coach.at_stop(transcript, history)
-        said = {"systemMessage": warned} if (warned := stop.warning(event, learned, report)) else {}
+        # Shown to the user only: it costs no tokens.
+        notes = [note for note in (scored(new), stop.warning(event, learned, report)) if note]
+        said = {"systemMessage": "\n".join(notes)} if notes else {}
         if reason := stop.stop(event, graph, learned):
             said |= {"decision": "block", "reason": reason}
         if said:
