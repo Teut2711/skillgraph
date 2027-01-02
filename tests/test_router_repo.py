@@ -873,3 +873,10 @@ def test_only_a_changed_skill_is_indexed_again(repo: Path) -> None:
     write(repo / ".agents" / "skills" / "ledger-sync" / "SKILL.md", page("ledger-sync", "Sync the walrus", "## Sync"))
     assert build() == [["ledger-sync"], True]
     assert "skill ledger-sync" in sg(repo, "brief", "sync the walrus ledger").stdout
+
+
+def test_agent_that_starts_is_told_the_mistakes(repo: Path) -> None:
+    assert sg(repo, "agent", stdin="{}").stdout == ""
+    sg(repo, "learn", "exported twice", "check the flag first")
+    said = json.loads(sg(repo, "agent", stdin="{}").stdout)["hookSpecificOutput"]
+    assert said["hookEventName"] == "SubagentStart" and "check the flag first" in said["additionalContext"]

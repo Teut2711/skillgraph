@@ -88,6 +88,9 @@ stages nothing. Where the sides contradict each other it writes nothing and list
 
 ## Learning at each stop
 
+Agents started with the Agent tool get the newest mistake rules by themselves (SubagentStart hook, `sg.py agent`;
+`"agents": {"rules": 15}` in `config.json`, 0 turns it off).
+
 The Stop hook asks for one thing at a time, once: record a mistake the user corrected, write a skill for a command
 repeated over several sessions, or slim an oversize skill that was loaded. Skills grow from evidence, a little at a
 time.

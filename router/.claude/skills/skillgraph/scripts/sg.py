@@ -16,6 +16,7 @@
     sg.py forget <id>                            drop a recorded mistake; its text stays in history.jsonl
     sg.py new <name> "<what>" "<asked as>"       scaffold a project tool (skill + script + routing row)
     sg.py hook                                   the brief, for Claude Code's UserPromptSubmit hook
+    sg.py agent                                  newest mistake rules, for Claude Code's SubagentStart hook
     sg.py help                                   the commands, as /skillgraph help lists them
     sg.py dashboard [stop]                       start or stop the dashboard
     sg.py hint                                   one tip at session start (SessionStart hook)
@@ -99,6 +100,7 @@ DEFAULTS = {"skill_roots": [".claude/skills", ".agents/skills", "~/.claude/skill
             "doc_dirs": [".claude/agents", ".claude/commands", ".claude/codemaps", ".claude/flows", ".claude/incidents", "docs"],
             "problem_tables": [], "lesson_files": [], "memory_files": [], "repos": {}, "repos_add": [], "repos_skip": [],
             "rewards": {"enabled": True},
+            "agents": {"rules": 15},  # newest mistake rules handed to every agent that starts; 0 = off
             "coach": {"enabled": True, "every": 10, "model": "sonnet"}, "dashboard": {"enabled": True}, "opencode": {"enabled": False, "model": "", "summarize": []}}
 
 
@@ -275,6 +277,14 @@ def lessons() -> list[dict]:
             if line.startswith("- ") and len(line) > 40 and not re.search(r"https?://|\((pass|FAIL)\b|\bFAIL \(", line):
                 out.append({"text": line[2:], "cause": "", "fix": "", "state": "lesson", "where": f"{rel(file)}:{number}"})
     return out
+
+
+def newest_rules(most: int) -> list[str]:
+    """The rules of the newest recorded mistakes: an agent that starts work never saw the prompt the brief went with."""
+    rows = [line[2:] for file in kept("mistakes.md") for line in read(file).splitlines()
+            if line.startswith("- ") and " Rule: " in line]
+    rows.sort(key=lambda row: row[:10], reverse=True)  # each starts with its date
+    return [row.partition(" Rule: ")[2][:200] for row in rows[:max(most, 0)]]
 
 
 def memories(query: str) -> list[str]:
@@ -1456,7 +1466,8 @@ def install(target: Path) -> str:
     convert(target)
     if kept:
         print(f"kept this repo's own: {', '.join(sorted(kept))}")
-    events = [("UserPromptSubmit", "hook"), ("SessionStart", "hint"), ("Stop", "stop"), ("SessionEnd", "review --hook")]
+    events = [("UserPromptSubmit", "hook"), ("SessionStart", "hint"), ("Stop", "stop"), ("SessionEnd", "review --hook"),
+              ("SubagentStart", "agent")]
     # The guard starts Python on every tool call, so it is added only where there are rules to check.
     if (target / ".claude" / "skills" / "skillgraph" / "rules.json").is_file():
         events.append(("PreToolUse", "guard"))
@@ -1528,7 +1539,7 @@ def main() -> None:
     sub.add_parser("dashboard").add_argument("stop", nargs="?", choices=["stop"])
     sub.add_parser("help").add_argument("editor", nargs="?", choices=["opencode"])
     sub.add_parser("doctor").add_argument("where", nargs="?", default="", help="one repo (main: the main folder) or one skill")
-    for name in ("eval", "build", "hook", "hint", "guard", "stop", "state", "repos", "scan", "init"):
+    for name in ("eval", "build", "hook", "agent", "hint", "guard", "stop", "state", "repos", "scan", "init"):
         sub.add_parser(name)
     args = parser.parse_args()
 
@@ -1667,6 +1678,14 @@ def main() -> None:
             tip = f"{asks} rule(s) wait for your yes or no: /skillgraph approve" if asks \
                 else f"{ideas} suggestion(s) for your skills from past sessions: /skillgraph doctor" if ideas else random.choice([t for t in launch.TIPS if launch.allowed() or "dashboard" not in t])
             print(json.dumps({"systemMessage": f"skillgraph tip: {tip}"}, ensure_ascii=False))
+        return
+    if args.command == "agent":
+        # Claude Code SubagentStart: the one place a worker can be told before it begins.
+        if said := newest_rules(int(SETTINGS["agents"].get("rules", 0))):
+            text = "skillgraph, mistakes made here before; do not repeat them:\n" + "\n".join(f"- {rule}" for rule in said)
+            sys.stdout.reconfigure(encoding="utf-8")
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": text}},
+                             ensure_ascii=False))
         return
     if args.command == "hook":
         # Claude Code UserPromptSubmit: stdout joins the context. Silent unless the graph has something.
